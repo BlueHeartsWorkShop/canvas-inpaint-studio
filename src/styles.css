@@ -706,7 +706,7 @@ input[type='range'] {
 }
 
 .studio-modal--wide {
-  width: min(680px, 94vw);
+  width: min(820px, 95vw);
 }
 
 .modal-meta-row {
@@ -725,7 +725,7 @@ input[type='range'] {
 
 .stack-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
   gap: 8px;
   max-height: 55vh;
   overflow-y: auto;
@@ -806,4 +806,55 @@ input[type='range'] {
 .shortcut-desc {
   color: var(--muted);
   text-align: right;
+}
+
+.layer-drag-handle {
+  color: var(--muted);
+  font-size: 11px;
+  cursor: grab;
+  user-select: none;
+  opacity: 0.55;
+  padding: 0 2px;
+  letter-spacing: -1px;
+}
+
+.layer-item:hover .layer-drag-handle {
+  opacity: 0.95;
+}
+
+.layer-item.dragging {
+  opacity: 0.45;
+  border-style: dashed;
+}
+
+.layer-item.drag-over-above {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+}
+
+.layer-item.drag-over-below {
+  box-shadow: inset 0 -2px 0 0 var(--accent);
+}
+
+.layer-name-input {
+  width: 100%;
+  background: #0f172a;
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 12px;
+  outline: none;
+}
+
+.modal-subgroup {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.modal-subgroup-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }

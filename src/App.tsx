@@ -20,11 +20,16 @@ function StudioShell() {
 
   const handleOpenExport = () => {
     void openExportModal({
+      docName: engine.doc.name,
       width: engine.doc.width,
       height: engine.doc.height,
       layerCount: engine.doc.layers.length,
+      hasAiLayer: engine.hasAiLayer,
       exportFinal: engine.exportFinalImage,
       exportPair: engine.exportInpaintPair,
+      exportComparison: engine.exportComparisonImage,
+      exportProject: engine.exportProjectJson,
+      importProject: engine.importProjectFile,
     });
   };
 

@@ -54,7 +54,9 @@ import { EditorCore, type ToolDefinition, type TransactionContext } from 'editor
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { blobToDataURL, type InpaintProviderSettings } from '../ai/plugin';
 import { createDefaultPluginRegistry } from '../ai/providers';
+import { canvasToBlob, renderComparisonCanvas } from './compare-export';
 import { clipResultImageToMask, extractMaskAlphaFromBlob } from './mask-composite';
+import { MAX_PROJECT_FILE_BYTES, parseStudioProject, serializeStudioProject } from './project-io';
 import { createSampleArtworkDataUrl, loadImageElement } from './sample-artwork';
 
 export type StudioToolId = 'select' | 'pan' | 'crop' | 'magic-wand' | 'brush' | 'eraser' | 'text';
@@ -209,6 +211,19 @@ export function useStudioEngine() {
   const agentAbortRef = useRef<AbortController | null>(null);
   const agentTransactionDepth = useRef(0);
   const nextLayerNumber = useRef(0);
+  const importSeqRef = useRef(0);
+
+  const pruneImageCache = useCallback((snapshot: CanvasDocument) => {
+    const keep = new Set<string>();
+    for (const layer of snapshot.layers) {
+      if ((layer.kind === 'image' || layer.kind === 'raster') && layer.src) {
+        keep.add(layer.src);
+      }
+    }
+    for (const key of imageCacheRef.current.keys()) {
+      if (!keep.has(key)) imageCacheRef.current.delete(key);
+    }
+  }, []);
   const [activeAgentId, setActiveAgentId] = useState(() => {
     if (typeof window === 'undefined') return 'local-planner';
     const saved = readJsonStorage(window.localStorage, STORAGE_KEY);
@@ -653,71 +668,87 @@ export function useStudioEngine() {
 
   const loadImageFile = useCallback(
     async (file: File) => {
-      if (agentAbortRef.current) return;
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(reader.error ?? new Error('파일 읽기 실패'));
-        reader.readAsDataURL(file);
-      });
-      const img = await loadImageElement(dataUrl);
-      if (agentAbortRef.current) return;
-      imageCacheRef.current.set(dataUrl, img);
+      if (agentAbortRef.current || activeAbortRef.current) {
+        const err = new Error('AI 작업이 실행 중일 때는 이미지를 불러올 수 없습니다.');
+        setStatus({ busy: false, message: '', error: err.message });
+        throw err;
+      }
+      const reqId = ++importSeqRef.current;
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(reader.error ?? new Error('파일 읽기 실패'));
+          reader.readAsDataURL(file);
+        });
+        const img = await loadImageElement(dataUrl);
+        if (agentAbortRef.current || activeAbortRef.current || reqId !== importSeqRef.current) return;
 
-      const scale = Math.min(1, 1024 / Math.max(img.naturalWidth, img.naturalHeight));
-      const w = Math.max(1, Math.round(img.naturalWidth * scale));
-      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+        const scale = Math.min(1, 1024 / Math.max(img.naturalWidth, img.naturalHeight));
+        const w = Math.max(1, Math.round(img.naturalWidth * scale));
+        const h = Math.max(1, Math.round(img.naturalHeight * scale));
 
-      const beforeDoc = docStore.getSnapshot();
-      const nextDoc = createDocument({
-        name: file.name,
-        width: w,
-        height: h,
-        backgroundColor: '#0f172a',
-        layers: [
-          {
-            id: `img-${Date.now()}`,
-            kind: 'image',
-            name: file.name,
-            visible: true,
-            locked: false,
-            opacity: 1,
-            blendMode: 'source-over',
-            x: 0,
-            y: 0,
-            rotation: 0,
-            width: w,
-            height: h,
-            src: dataUrl,
-          },
-          {
-            id: 'mask-main',
-            kind: 'mask',
-            name: '인페인트 마스크',
-            visible: true,
-            locked: false,
-            opacity: 0.5,
-            blendMode: 'source-over',
-            x: 0,
-            y: 0,
-            rotation: 0,
-            width: w,
-            height: h,
-            tintColor: '#fb7185',
-          },
-        ],
-      });
+        const nextDoc = createDocument({
+          name: file.name,
+          width: w,
+          height: h,
+          backgroundColor: '#0f172a',
+          layers: [
+            {
+              id: `img-${Date.now()}`,
+              kind: 'image',
+              name: file.name,
+              visible: true,
+              locked: false,
+              opacity: 1,
+              blendMode: 'source-over',
+              x: 0,
+              y: 0,
+              rotation: 0,
+              width: w,
+              height: h,
+              src: dataUrl,
+            },
+            {
+              id: 'mask-main',
+              kind: 'mask',
+              name: '인페인트 마스크',
+              visible: true,
+              locked: false,
+              opacity: 0.5,
+              blendMode: 'source-over',
+              x: 0,
+              y: 0,
+              rotation: 0,
+              width: w,
+              height: h,
+              tintColor: '#fb7185',
+            },
+          ],
+        });
 
-      maskEngineRef.current = new MaskBrushEngine(w, h);
-      contourPathRef.current = null;
-      cropper.setImageSize({ width: w, height: h });
-      cropper.reset();
-      docStore.setSnapshot(nextDoc);
-      setStatus({ busy: false, message: `이미지 로드됨 (${w}×${h})`, error: null });
-      void beforeDoc;
-      bump();
+        core.history.clear();
+        maskEngineRef.current = new MaskBrushEngine(w, h);
+        contourPathRef.current = null;
+        cropper.setImageSize({ width: w, height: h });
+        cropper.reset();
+        docStore.setSnapshot(nextDoc);
+        imageCacheRef.current.clear();
+        imageCacheRef.current.set(dataUrl, img);
+        setSelectedLayerId(null);
+        setCompareMode(false);
+        requestFitViewport();
+        setStatus({ busy: false, message: `이미지 로드됨 (${w}×${h})`, error: null });
+        bump();
+      } catch (err) {
+        if (reqId === importSeqRef.current) {
+          const message = err instanceof Error ? err.message : String(err);
+          setStatus({ busy: false, message: '', error: `이미지 불러오기 실패: ${message}` });
+        }
+        throw err;
+      }
     },
-    [docStore, cropper, bump],
+    [core, docStore, cropper, requestFitViewport, bump],
   );
 
   const runMagicWand = useCallback(
@@ -984,9 +1015,25 @@ export function useStudioEngine() {
   );
   deleteLayerRef.current = deleteLayer;
 
+  const renameLayer = useCallback(
+    (id: string, name: string) => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      commitDocumentChange('레이어 이름 변경', (d) => {
+        const layer = d.layers.find((l) => l.id === id);
+        if (!layer || layer.name === trimmed) return d;
+        return updateLayer(d, id, { name: trimmed });
+      });
+    },
+    [commitDocumentChange],
+  );
+
   const moveLayer = useCallback(
     (id: string, toIndex: number) => {
-      commitDocumentChange('레이어 순서 변경', (d) => reorderLayer(d, id, toIndex));
+      commitDocumentChange('레이어 순서 변경', (d) => {
+        const clamped = Math.max(0, Math.min(d.layers.length - 1, toIndex));
+        return reorderLayer(d, id, clamped);
+      });
     },
     [commitDocumentChange],
   );
@@ -1119,6 +1166,9 @@ export function useStudioEngine() {
           if (clipped) {
             const clippedImg = await loadImageElement(clipped);
             abortController.signal.throwIfAborted();
+            if (clipped !== resultDataUrl) {
+              imageCacheRef.current.delete(resultDataUrl);
+            }
             finalSrc = clipped;
             imageCacheRef.current.set(clipped, clippedImg);
           }
@@ -1430,6 +1480,206 @@ export function useStudioEngine() {
     });
   }, [docStore, buildCompositorLayers, mode, outpaintPadding]);
 
+  const exportComparisonImage = useCallback(
+    async (
+      layout: 'split' | 'side-by-side' = 'split',
+      mimeType: 'image/png' | 'image/webp' = 'image/png',
+    ): Promise<Blob> => {
+      const currentDoc = docStore.getSnapshot();
+      const hasAi = currentDoc.layers.some((l) => l.id.startsWith('ai-') && l.visible);
+      if (!hasAi) {
+        throw new Error('비교할 AI 결과 레이어가 없습니다. 먼저 AI 인페인팅을 실행하세요.');
+      }
+      const beforeDoc: CanvasDocument = {
+        ...currentDoc,
+        layers: currentDoc.layers.filter((l) => !l.id.startsWith('ai-')),
+      };
+      const beforeLayers = buildCompositorLayers(beforeDoc, false);
+      const afterLayers = buildCompositorLayers(currentDoc, false);
+      const currentCrop = cropper.getState();
+
+      const [beforeBlob, afterBlob] = await Promise.all([
+        exportCompositeBlob(beforeLayers, {
+          width: currentDoc.width,
+          height: currentDoc.height,
+          backgroundColor: currentDoc.backgroundColor,
+          crop: currentCrop,
+          mimeType: 'image/png',
+          quality: 1,
+          preferOffscreen: false,
+        }),
+        exportCompositeBlob(afterLayers, {
+          width: currentDoc.width,
+          height: currentDoc.height,
+          backgroundColor: currentDoc.backgroundColor,
+          crop: currentCrop,
+          mimeType: 'image/png',
+          quality: 1,
+          preferOffscreen: false,
+        }),
+      ]);
+
+      let beforeSource: CanvasImageSource;
+      let afterSource: CanvasImageSource;
+      let cleanup: () => void = () => {};
+
+      if (typeof createImageBitmap === 'function') {
+        const [beforeBmp, afterBmp] = await Promise.all([
+          createImageBitmap(beforeBlob),
+          createImageBitmap(afterBlob),
+        ]);
+        beforeSource = beforeBmp;
+        afterSource = afterBmp;
+        const w = beforeBmp.width || currentDoc.width;
+        const h = beforeBmp.height || currentDoc.height;
+        cleanup = () => {
+          beforeBmp.close();
+          afterBmp.close();
+        };
+        try {
+          const canvas = renderComparisonCanvas(beforeSource, afterSource, w, h, {
+            layout,
+            splitRatio: compareSplit,
+          });
+          return await canvasToBlob(canvas, mimeType, 0.92);
+        } finally {
+          cleanup();
+        }
+      }
+
+      const beforeUrl = URL.createObjectURL(beforeBlob);
+      const afterUrl = URL.createObjectURL(afterBlob);
+      try {
+        const [beforeImg, afterImg] = await Promise.all([
+          loadImageElement(beforeUrl),
+          loadImageElement(afterUrl),
+        ]);
+        const w = beforeImg.naturalWidth || currentDoc.width;
+        const h = beforeImg.naturalHeight || currentDoc.height;
+        const canvas = renderComparisonCanvas(beforeImg, afterImg, w, h, {
+          layout,
+          splitRatio: compareSplit,
+        });
+        return await canvasToBlob(canvas, mimeType, 0.92);
+      } finally {
+        URL.revokeObjectURL(beforeUrl);
+        URL.revokeObjectURL(afterUrl);
+      }
+    },
+    [docStore, buildCompositorLayers, cropper, compareSplit],
+  );
+
+  const exportProjectJson = useCallback((): Blob => {
+    const currentDoc = docStore.getSnapshot();
+    const alphaMask = maskEngineRef.current.getAlphaMask();
+    const json = serializeStudioProject({
+      document: currentDoc,
+      maskAlpha: alphaMask.data,
+      maskWidth: alphaMask.width,
+      maskHeight: alphaMask.height,
+      crop: cropper.getState(),
+      settings: {
+        clipToMask: clipToMaskRef.current,
+        maskFeatherPx: maskFeatherPxRef.current,
+        mode: modeRef.current,
+        outpaintPadding: paddingRef.current,
+        prompt,
+      },
+    });
+    return new Blob([json], { type: 'application/json' });
+  }, [docStore, cropper, prompt]);
+
+  const importProjectFile = useCallback(
+    async (file: File): Promise<void> => {
+      if (agentAbortRef.current || activeAbortRef.current) {
+        const err = new Error('AI 작업이 실행 중일 때는 프로젝트를 불러올 수 없습니다.');
+        setStatus({ busy: false, message: '', error: err.message });
+        throw err;
+      }
+      if (file.size > MAX_PROJECT_FILE_BYTES) {
+        const err = new Error(`프로젝트 파일 크기가 제한(${Math.round(MAX_PROJECT_FILE_BYTES / 1024 / 1024)}MB)을 초과했습니다.`);
+        setStatus({ busy: false, message: '', error: err.message });
+        throw err;
+      }
+      const reqId = ++importSeqRef.current;
+      try {
+        const text = await file.text();
+        const { project, maskAlpha } = parseStudioProject(text);
+
+        // Atomically preload all layer images before mutating studio state
+        const loadedImages = new Map<string, HTMLImageElement>();
+        for (const layer of project.document.layers) {
+          if ((layer.kind === 'image' || layer.kind === 'raster') && layer.src && !loadedImages.has(layer.src)) {
+            const img = await loadImageElement(layer.src);
+            loadedImages.set(layer.src, img);
+          }
+        }
+
+        if (agentAbortRef.current || activeAbortRef.current || reqId !== importSeqRef.current) {
+          return;
+        }
+
+        // Validate/prepare mask engine and cropper before committing state
+        const nextMaskEngine = new MaskBrushEngine(project.document.width, project.document.height);
+        nextMaskEngine.getAlphaMask().data.set(maskAlpha);
+
+        const nextCropper = new CropperController({
+          width: project.document.width,
+          height: project.document.height,
+        });
+        if (project.crop) {
+          nextCropper.setRotation(project.crop.rotation);
+          nextCropper.setFlip(project.crop.flipX, project.crop.flipY);
+          nextCropper.setAspectRatio(project.crop.aspectRatio);
+          nextCropper.setRect(project.crop.rect);
+        }
+        const validatedCrop = nextCropper.getState();
+
+        core.history.clear();
+        for (const [src, img] of loadedImages) {
+          imageCacheRef.current.set(src, img);
+        }
+        pruneImageCache(project.document);
+
+        maskEngineRef.current = nextMaskEngine;
+        refreshContours();
+
+        cropper.setImageSize({ width: project.document.width, height: project.document.height });
+        cropper.reset();
+        cropper.setRotation(validatedCrop.rotation);
+        cropper.setFlip(validatedCrop.flipX, validatedCrop.flipY);
+        cropper.setAspectRatio(validatedCrop.aspectRatio);
+        cropper.setRect(validatedCrop.rect);
+
+        if (project.settings) {
+          if (project.settings.clipToMask !== undefined) setClipToMask(project.settings.clipToMask);
+          if (project.settings.maskFeatherPx !== undefined) setMaskFeatherPx(project.settings.maskFeatherPx);
+          if (project.settings.mode) setMode(project.settings.mode);
+          if (project.settings.outpaintPadding) setOutpaintPadding(project.settings.outpaintPadding);
+          if (project.settings.prompt !== undefined) setPrompt(project.settings.prompt);
+        }
+
+        docStore.setSnapshot(project.document);
+        setSelectedLayerId(null);
+        setCompareMode(false);
+        requestFitViewport();
+        setStatus({
+          busy: false,
+          message: `프로젝트 불러옴: ${project.document.name} (${project.document.width}×${project.document.height})`,
+          error: null,
+        });
+        bump();
+      } catch (err) {
+        if (reqId === importSeqRef.current) {
+          const message = err instanceof Error ? err.message : String(err);
+          setStatus({ busy: false, message: '', error: `프로젝트 불러오기 실패: ${message}` });
+        }
+        throw err;
+      }
+    },
+    [core, docStore, cropper, refreshContours, requestFitViewport, pruneImageCache, bump],
+  );
+
   const hasAiLayer = doc.layers.some((l) => l.id.startsWith('ai-') && l.visible);
   runInpaintRef.current = () => {
     void runInpaint();
@@ -1515,11 +1765,15 @@ export function useStudioEngine() {
     toggleLayerLock,
     duplicateLayerById,
     deleteLayer,
+    renameLayer,
     moveLayer,
     runInpaint: (overrides?: InpaintOverrides) => runInpaint(overrides),
     cancelInpaint,
     exportFinalImage,
     exportInpaintPair,
+    exportComparisonImage,
+    exportProjectJson,
+    importProjectFile,
     bump,
   };
 }

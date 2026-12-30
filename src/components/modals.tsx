@@ -1,6 +1,7 @@
 import { modal } from '@blueheartsworkshop/react-promise-modal';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { InpaintProviderPlugin, InpaintProviderSettings } from '../ai/plugin';
+import { sanitizeProjectFilename } from '../studio/project-io';
 
 function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -80,12 +81,20 @@ function ProviderSettingsForm({
                 type={field.type}
                 value={String(values[field.key] ?? field.defaultValue ?? '')}
                 placeholder={field.placeholder}
-                onChange={(e) =>
+                required={field.required}
+                autoComplete={field.type === 'password' ? 'off' : undefined}
+                onChange={(e) => {
+                  const v = e.target.value;
                   setValues((prev) => ({
                     ...prev,
-                    [field.key]: field.type === 'number' ? Number(e.target.value) : e.target.value,
-                  }))
-                }
+                    [field.key]:
+                      field.type === 'number'
+                        ? v === ''
+                          ? undefined
+                          : e.target.valueAsNumber
+                        : v,
+                  }));
+                }}
               />
             )}
           </label>
@@ -104,13 +113,20 @@ function ProviderSettingsForm({
   );
 }
 
-export async function openExportModal(handlers: {
+interface ExportModalHandlers {
+  docName?: string;
   width?: number;
   height?: number;
   layerCount?: number;
+  hasAiLayer?: boolean;
   exportFinal: (mime: 'image/png' | 'image/webp') => Promise<Blob>;
   exportPair: () => Promise<{ imageBlob: Blob; maskBlob: Blob; alphaRatio: number; width: number; height: number }>;
-}): Promise<void> {
+  exportComparison?: (layout: 'split' | 'side-by-side', mime: 'image/png' | 'image/webp') => Promise<Blob>;
+  exportProject?: () => Blob;
+  importProject?: (file: File) => Promise<void>;
+}
+
+export async function openExportModal(handlers: ExportModalHandlers): Promise<void> {
   try {
     await modal.open<void>(({ resolve }) => {
       return <ExportModalBody handlers={handlers} onClose={() => resolve()} />;
@@ -124,26 +140,21 @@ function ExportModalBody({
   handlers,
   onClose,
 }: {
-  handlers: {
-    width?: number;
-    height?: number;
-    layerCount?: number;
-    exportFinal: (mime: 'image/png' | 'image/webp') => Promise<Blob>;
-    exportPair: () => Promise<{ imageBlob: Blob; maskBlob: Blob; alphaRatio: number; width: number; height: number }>;
-  };
+  handlers: ExportModalHandlers;
   onClose: () => void;
 }) {
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const projectInputRef = useRef<HTMLInputElement | null>(null);
 
-  const runExport = async (label: string, fn: () => Promise<void>) => {
+  const runExport = async (label: string, fn: () => Promise<void> | void) => {
     setBusy(true);
     setFeedback(null);
     try {
       await fn();
-      setFeedback(`${label} 다운로드가 시작되었습니다.`);
+      setFeedback({ kind: 'ok', text: `${label} 완료되었습니다.` });
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : String(err));
+      setFeedback({ kind: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
       setBusy(false);
     }
@@ -151,9 +162,9 @@ function ExportModalBody({
 
   return (
     <div className="studio-modal">
-      <h2>내보내기</h2>
+      <h2>내보내기 & 프로젝트</h2>
       <p className="hint-text">
-        최종 합성 이미지 또는 AI 인페인팅용 이미지/마스크 쌍을 다운로드합니다.
+        최종 합성 이미지, AI 인페인팅 쌍, Before/After 비교 이미지 또는 프로젝트 파일을 관리합니다.
       </p>
       {(handlers.width || handlers.layerCount !== undefined) && (
         <div className="modal-meta-row">
@@ -171,7 +182,7 @@ function ExportModalBody({
           className="btn-primary full"
           disabled={busy}
           onClick={() =>
-            void runExport('PNG', async () => {
+            void runExport('PNG 다운로드가', async () => {
               const blob = await handlers.exportFinal('image/png');
               downloadBlob(blob, 'studio-export.png');
             })
@@ -184,7 +195,7 @@ function ExportModalBody({
           className="btn-secondary full"
           disabled={busy}
           onClick={() =>
-            void runExport('WebP', async () => {
+            void runExport('WebP 다운로드가', async () => {
               const blob = await handlers.exportFinal('image/webp');
               downloadBlob(blob, 'studio-export.webp');
             })
@@ -197,7 +208,7 @@ function ExportModalBody({
           className="btn-secondary full"
           disabled={busy}
           onClick={() =>
-            void runExport('AI 인페인팅 쌍', async () => {
+            void runExport('AI 인페인팅 쌍 다운로드가', async () => {
               const pair = await handlers.exportPair();
               downloadBlob(pair.imageBlob, 'inpaint-image.png');
               downloadBlob(pair.maskBlob, 'inpaint-mask.png');
@@ -207,9 +218,106 @@ function ExportModalBody({
           AI 인페인팅 쌍 다운로드 (image + mask)
         </button>
       </div>
-      {feedback && <p className="status-ok">{feedback}</p>}
+
+      {handlers.exportComparison && (
+        <div className="stack-sm modal-subgroup">
+          <span className="modal-subgroup-title">Before / After 비교 이미지</span>
+          <div className="row-actions">
+            <button
+              type="button"
+              className="btn-secondary full"
+              disabled={busy || !handlers.hasAiLayer}
+              onClick={() =>
+                void runExport('분할 비교 이미지 다운로드가', async () => {
+                  const blob = await handlers.exportComparison!('split', 'image/png');
+                  downloadBlob(blob, 'compare-split.png');
+                })
+              }
+            >
+              분할 Split (PNG)
+            </button>
+            <button
+              type="button"
+              className="btn-secondary full"
+              disabled={busy || !handlers.hasAiLayer}
+              onClick={() =>
+                void runExport('나란히 비교 이미지 다운로드가', async () => {
+                  const blob = await handlers.exportComparison!('side-by-side', 'image/png');
+                  downloadBlob(blob, 'compare-side-by-side.png');
+                })
+              }
+            >
+              나란히 Side-by-Side (PNG)
+            </button>
+          </div>
+          {!handlers.hasAiLayer && (
+            <span className="hint-text">AI 인페인팅을 1회 이상 실행하면 비교 이미지를 내보낼 수 있습니다.</span>
+          )}
+        </div>
+      )}
+
+      {(handlers.exportProject || handlers.importProject) && (
+        <div className="stack-sm modal-subgroup">
+          <span className="modal-subgroup-title">프로젝트 파일 (.studio.json)</span>
+          <div className="row-actions">
+            {handlers.exportProject && (
+              <button
+                type="button"
+                className="btn-secondary full"
+                disabled={busy}
+                onClick={() =>
+                  void runExport('프로젝트 저장이', () => {
+                    const blob = handlers.exportProject!();
+                    const filename = sanitizeProjectFilename(handlers.docName ?? 'canvas-project');
+                    downloadBlob(blob, filename);
+                  })
+                }
+              >
+                프로젝트 저장
+              </button>
+            )}
+            {handlers.importProject && (
+              <>
+                <button
+                  type="button"
+                  className="btn-secondary full"
+                  disabled={busy}
+                  onClick={() => projectInputRef.current?.click()}
+                >
+                  프로젝트 불러오기
+                </button>
+                <input
+                  ref={projectInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    void runExport('프로젝트 불러오기가', async () => {
+                      await handlers.importProject!(file);
+                      onClose();
+                    });
+                  }}
+                />
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {feedback && (
+        <p
+          role={feedback.kind === 'error' ? 'alert' : 'status'}
+          aria-live={feedback.kind === 'error' ? 'assertive' : 'polite'}
+          className={feedback.kind === 'error' ? 'status-error' : 'status-ok'}
+        >
+          {feedback.text}
+        </p>
+      )}
       <div className="modal-actions">
-        <button type="button" className="btn-secondary" onClick={onClose}>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>
           닫기
         </button>
       </div>
@@ -288,6 +396,7 @@ const SHORTCUT_ITEMS: Array<{ keys: string; desc: string }> = [
   { keys: 'Cmd/Ctrl + Z', desc: '실행 취소 (Shift 포함 시 다시 실행)' },
   { keys: 'Cmd/Ctrl + Enter', desc: 'AI 인페인팅 즉시 실행' },
   { keys: '더블클릭 (텍스트)', desc: '인라인 텍스트 편집 (IME 지원)' },
+  { keys: '더블클릭 (레이어명)', desc: '레이어 이름 인라인 수정 (드래그로 재정렬)' },
   { keys: 'Delete / Backspace', desc: '선택한 텍스트 레이어 삭제' },
 ];
 

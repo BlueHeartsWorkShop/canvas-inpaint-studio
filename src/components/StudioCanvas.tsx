@@ -666,8 +666,17 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
     dragDepthRef.current = 0;
     setIsDragOver(false);
     const file = e.dataTransfer.files?.[0];
-    if (file?.type.startsWith('image/')) {
-      void engine.loadImageFile(file);
+    if (!file) return;
+    if (file.type === 'application/json' || file.name.toLowerCase().endsWith('.json')) {
+      void engine.importProjectFile(file).catch(() => {
+        // Error surfaced via engine.status.error
+      });
+      return;
+    }
+    if (file.type.startsWith('image/')) {
+      void engine.loadImageFile(file).catch(() => {
+        // Error surfaced via engine.status.error
+      });
     }
   };
 
@@ -755,7 +764,7 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
 
       {isDragOver && (
         <div className="drop-overlay">
-          <div className="drop-overlay-card">이미지 파일을 놓아 캔버스에 불러오기</div>
+          <div className="drop-overlay-card">이미지 또는 프로젝트(.studio.json) 파일을 놓아 열기</div>
         </div>
       )}
 
