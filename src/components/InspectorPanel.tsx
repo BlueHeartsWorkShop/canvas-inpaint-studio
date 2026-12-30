@@ -129,6 +129,37 @@ export function InspectorPanel({ engine, onOpenProviderSettings }: InspectorPane
             </div>
           )}
 
+          {activePlugin?.id === 'custom-http' && (
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                disabled={engine.status.busy}
+                onClick={() =>
+                  engine.updateProviderSettings('custom-http', {
+                    endpoint: 'http://127.0.0.1:5179/api/local-inpaint',
+                    format: 'multipart',
+                  })
+                }
+              >
+                로컬 프록시 (:5179)
+              </button>
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                disabled={engine.status.busy}
+                onClick={() =>
+                  engine.updateProviderSettings('custom-http', {
+                    endpoint: 'http://127.0.0.1:8080/inpaint',
+                    format: 'multipart',
+                  })
+                }
+              >
+                로컬 서버 (:8080)
+              </button>
+            </div>
+          )}
+
           <div className="segmented">
             <button
               type="button"

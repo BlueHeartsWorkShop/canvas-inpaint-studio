@@ -99,6 +99,43 @@ export interface StudioStatus {
   error: string | null;
 }
 
+const STORAGE_KEY = 'canvas-inpaint-studio:v1';
+
+function readJsonStorage(storage: Storage | undefined, key: string): Record<string, unknown> {
+  try {
+    if (!storage) return {};
+    const raw = storage.getItem(key);
+    return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeJsonStorage(storage: Storage | undefined, key: string, value: unknown): void {
+  try {
+    storage?.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota or private browsing errors
+  }
+}
+
+function stripSecrets<T extends { id: string; fields: readonly { key: string; type: string }[] }>(
+  items: readonly T[],
+  map: Record<string, Record<string, unknown>>,
+) {
+  const publicMap: Record<string, Record<string, unknown>> = {};
+  for (const item of items) {
+    const secretKeys = new Set(item.fields.filter((f) => f.type === 'password').map((f) => f.key));
+    const src = map[item.id] ?? {};
+    const pub: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(src)) {
+      if (!secretKeys.has(k)) pub[k] = v;
+    }
+    publicMap[item.id] = pub;
+  }
+  return publicMap;
+}
+
 const TOOL_DEFINITIONS: ToolDefinition<StudioToolId, unknown>[] = [
   { id: 'select', label: '선택', shortcut: 'v' },
   { id: 'pan', label: '팬 (이동)', shortcut: 'h', holdShortcut: 'Space' },
@@ -167,10 +204,45 @@ export function useStudioEngine() {
   const agentAbortRef = useRef<AbortController | null>(null);
   const agentTransactionDepth = useRef(0);
   const nextLayerNumber = useRef(0);
-  const [activeAgentId, setActiveAgentId] = useState('local-planner');
-  const [agentSettingsMap, setAgentSettingsMap] = useState<Record<string, AgentSettings>>(() =>
-    Object.fromEntries(agentRegistry.list().map((adapter) => [adapter.id, agentRegistry.getDefaultSettings(adapter.id)])),
-  );
+  const [activeAgentId, setActiveAgentId] = useState(() => {
+    if (typeof window === 'undefined') return 'local-planner';
+    const saved = readJsonStorage(window.localStorage, STORAGE_KEY);
+    const params = new URLSearchParams(window.location.search);
+    const fromQuery = params.get('agent');
+    if (fromQuery && agentRegistry.get(fromQuery)) {
+      agentRegistry.setActiveId(fromQuery);
+      return fromQuery;
+    }
+    const fromSaved = typeof saved.activeAgentId === 'string' ? saved.activeAgentId : '';
+    if (fromSaved && agentRegistry.get(fromSaved)) {
+      agentRegistry.setActiveId(fromSaved);
+      return fromSaved;
+    }
+    return 'local-planner';
+  });
+  const [agentSettingsMap, setAgentSettingsMap] = useState<Record<string, AgentSettings>>(() => {
+    const saved = typeof window !== 'undefined' ? readJsonStorage(window.localStorage, STORAGE_KEY) : {};
+    const savedAgents = (saved.agentSettings ?? {}) as Record<string, AgentSettings>;
+    const map: Record<string, AgentSettings> = {};
+    for (const adapter of agentRegistry.list()) {
+      map[adapter.id] = {
+        ...agentRegistry.getDefaultSettings(adapter.id),
+        ...(savedAgents[adapter.id] ?? {}),
+      };
+    }
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const agentEndpoint = params.get('agentEndpoint');
+      const agentModel = params.get('agentModel');
+      const current = agentRegistry.get(activeAgentId);
+      const targetId = current?.fields.some((f) => f.key === 'endpointUrl') ? current.id : 'pi-agent';
+      if (map[targetId]) {
+        if (agentEndpoint) map[targetId] = { ...map[targetId], endpointUrl: agentEndpoint };
+        if (agentModel) map[targetId] = { ...map[targetId], model: agentModel };
+      }
+    }
+    return map;
+  });
   const [agentInstruction, setAgentInstruction] = useState('16:9 비율로 아웃페인트 확장하고 마스크를 살짝 팽창해줘');
   const [agentEvents, setAgentEvents] = useState<CanvasAgentEvent[]>([]);
   const [agentStatus, setAgentStatus] = useState<StudioStatus>({ busy: false, message: '준비됨', error: null });
@@ -189,14 +261,56 @@ export function useStudioEngine() {
     combineOp: 'replace',
   });
   const [maskVisible, setMaskVisible] = useState(true);
-  const [activeProviderId, setActiveProviderId] = useState<string>(registry.getActiveId() ?? 'local-demo');
+  const [activeProviderId, setActiveProviderId] = useState<string>(() => {
+    if (typeof window === 'undefined') return registry.getActiveId() ?? 'local-demo';
+    const saved = readJsonStorage(window.localStorage, STORAGE_KEY);
+    const params = new URLSearchParams(window.location.search);
+    const fromQuery = params.get('provider');
+    const registered = new Set(registry.list().map((p) => p.id));
+    if (fromQuery && registered.has(fromQuery)) {
+      registry.setActiveId(fromQuery);
+      return fromQuery;
+    }
+    const fromSaved = typeof saved.activeProviderId === 'string' ? saved.activeProviderId : '';
+    if (fromSaved && registered.has(fromSaved)) {
+      registry.setActiveId(fromSaved);
+      return fromSaved;
+    }
+    return registry.getActiveId() ?? 'local-demo';
+  });
   const [providerSettingsMap, setProviderSettingsMap] = useState<Record<string, InpaintProviderSettings>>(() => {
+    const saved = typeof window !== 'undefined' ? readJsonStorage(window.localStorage, STORAGE_KEY) : {};
+    const savedProviders = (saved.providerSettings ?? {}) as Record<string, InpaintProviderSettings>;
     const map: Record<string, InpaintProviderSettings> = {};
     for (const plugin of registry.list()) {
-      map[plugin.id] = registry.getDefaultSettings(plugin);
+      map[plugin.id] = {
+        ...registry.getDefaultSettings(plugin),
+        ...(savedProviders[plugin.id] ?? {}),
+      };
+    }
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const endpoint = params.get('endpoint');
+      const format = params.get('format');
+      if (map['custom-http']) {
+        if (endpoint) map['custom-http'] = { ...map['custom-http'], endpoint };
+        if (format === 'multipart' || format === 'json') {
+          map['custom-http'] = { ...map['custom-http'], format };
+        }
+      }
     }
     return map;
   });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    writeJsonStorage(window.localStorage, STORAGE_KEY, {
+      activeProviderId,
+      providerSettings: stripSecrets(registry.list(), providerSettingsMap),
+      activeAgentId,
+      agentSettings: stripSecrets(agentRegistry.list(), agentSettingsMap),
+    });
+  }, [registry, agentRegistry, activeProviderId, providerSettingsMap, activeAgentId, agentSettingsMap]);
   const [prompt, setPrompt] = useState('glowing aurora sky over the mountains');
   const [mode, setModeState] = useState<'inpaint' | 'outpaint'>('inpaint');
   const [outpaintPadding, setOutpaintPaddingState] = useState<OutpaintPaddingState>({
