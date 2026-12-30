@@ -802,6 +802,9 @@ export function useStudioEngine() {
         outpaintPadding: requestMode === 'outpaint' ? padding : undefined,
         preferOffscreen: false,
       });
+      if (requestMode === 'inpaint' && bundle.maskedPixelCount === 0) {
+        return fail('마스크가 비어 있습니다. 브러시(B)나 매직 완드(W)로 영역을 먼저 지정하세요.');
+      }
       abortController.signal.throwIfAborted();
 
       const response = await plugin.execute({

@@ -73,6 +73,62 @@ export function InspectorPanel({ engine, onOpenProviderSettings }: InspectorPane
           </label>
           {activePlugin && <p className="hint-text">{activePlugin.description}</p>}
 
+          {activePlugin && activePlugin.fields.length > 0 && (
+            <div className="stack-sm">
+              {activePlugin.fields.map((field) => {
+                const providerSettings = engine.providerSettingsMap[activePlugin.id] ?? {};
+                const value = providerSettings[field.key] ?? field.defaultValue ?? '';
+                if (field.type === 'select') {
+                  return (
+                    <label className="field" key={field.key}>
+                      <span>{field.label}</span>
+                      <select
+                        value={String(value)}
+                        disabled={engine.status.busy}
+                        required={field.required}
+                        onChange={(e) =>
+                          engine.updateProviderSettings(activePlugin.id, {
+                            [field.key]: e.target.value,
+                          })
+                        }
+                      >
+                        {field.options?.map(({ value: optValue, label }) => (
+                          <option key={optValue} value={optValue}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  );
+                }
+                return (
+                  <label className="field" key={field.key}>
+                    <span>{field.label}</span>
+                    <input
+                      type={field.type}
+                      value={value}
+                      placeholder={field.placeholder}
+                      disabled={engine.status.busy}
+                      required={field.required}
+                      autoComplete={field.type === 'password' ? 'off' : undefined}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        engine.updateProviderSettings(activePlugin.id, {
+                          [field.key]:
+                            field.type === 'number'
+                              ? v === ''
+                                ? undefined
+                                : e.target.valueAsNumber
+                              : v,
+                        });
+                      }}
+                    />
+                  </label>
+                );
+              })}
+            </div>
+          )}
+
           <div className="segmented">
             <button
               type="button"

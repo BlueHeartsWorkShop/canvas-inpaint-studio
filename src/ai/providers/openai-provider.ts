@@ -1,5 +1,40 @@
 import { base64ToBlob, type InpaintProviderPlugin } from '../plugin';
 
+async function toOpenAIMaskBlob(maskBlob: Blob, width: number, height: number): Promise<Blob> {
+  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return maskBlob;
+  }
+  const url = URL.createObjectURL(maskBlob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = (e) => reject(e);
+      image.src = url;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return maskBlob;
+    ctx.drawImage(img, 0, 0, width, height);
+    const imgData = ctx.getImageData(0, 0, width, height);
+    const data = imgData.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i] ?? 0;
+      data[i + 3] = r >= 128 ? 0 : 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return await new Promise<Blob>((resolve) => {
+      canvas.toBlob((blob) => {
+        resolve(blob ?? maskBlob);
+      }, 'image/png');
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 export const openAIImagesProvider: InpaintProviderPlugin = {
   id: 'openai-images',
   name: 'OpenAI Images Edit',
@@ -44,7 +79,8 @@ export const openAIImagesProvider: InpaintProviderPlugin = {
     form.append('model', model);
     form.append('prompt', request.prompt);
     form.append('image', request.imageBlob, 'image.png');
-    form.append('mask', request.maskBlob, 'mask.png');
+    const openAIMaskBlob = await toOpenAIMaskBlob(request.maskBlob, request.width, request.height);
+    form.append('mask', openAIMaskBlob, 'mask.png');
     if (model === 'dall-e-2') {
       form.append('response_format', 'b64_json');
     }
