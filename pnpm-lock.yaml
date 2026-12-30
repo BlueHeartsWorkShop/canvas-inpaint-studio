@@ -4,31 +4,28 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
-overrides:
-  '@blueheartsworkshop/editable-text-core': file:../konva-editable-text/packages/core
-
 importers:
 
   .:
     dependencies:
       '@blueheartsworkshop/canvas-agent-kit':
-        specifier: file:../canvas-agent-kit
-        version: file:../canvas-agent-kit
+        specifier: ^0.1.0
+        version: 0.1.0
       '@blueheartsworkshop/canvas-compositor':
-        specifier: file:../canvas-compositor
-        version: file:../canvas-compositor
+        specifier: ^0.1.0
+        version: 0.1.0
       '@blueheartsworkshop/canvas-editable-text':
-        specifier: file:../konva-editable-text/packages/canvas
-        version: file:../konva-editable-text/packages/canvas(react@19.3.1)
+        specifier: ^0.2.0
+        version: 0.2.0(react@19.3.1)
       '@blueheartsworkshop/canvas-layer-model':
-        specifier: file:../canvas-layer-model
-        version: file:../canvas-layer-model
+        specifier: ^0.1.0
+        version: 0.1.0
       '@blueheartsworkshop/canvas-magic-wand':
         specifier: ^0.3.0
         version: 0.3.0
       '@blueheartsworkshop/canvas-mask-brush':
-        specifier: file:../canvas-mask-brush
-        version: file:../canvas-mask-brush
+        specifier: ^0.1.0
+        version: 0.1.0
       '@blueheartsworkshop/color-picker-react':
         specifier: ^0.5.3
         version: 0.5.3(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -158,8 +155,8 @@ packages:
     resolution: {integrity: sha512-Ba/6lOf3owPUZdMZL2e28M8VRCJ9MTC8Kni0sIdTAneihvp+frPRIuVDBMktmpx2Wpk74ZH7OYQ+SZq+KN58Kg==}
     engines: {node: '>=6.9.0'}
 
-  '@blueheartsworkshop/canvas-agent-kit@file:../canvas-agent-kit':
-    resolution: {directory: ../canvas-agent-kit, type: directory}
+  '@blueheartsworkshop/canvas-agent-kit@0.1.0':
+    resolution: {integrity: sha512-ibolTIW/cTAl0PZ2aMnZmy1TY45AqqUFKay6Z/krbgVvkRfrrNHbTNvq9+Ary1ZBNee9zi6+ZtGdalY0brPvwg==}
     engines: {node: '>=20'}
     peerDependencies:
       '@mariozechner/pi-agent-core': '>=0.50.0'
@@ -173,12 +170,12 @@ packages:
       deepagents:
         optional: true
 
-  '@blueheartsworkshop/canvas-compositor@file:../canvas-compositor':
-    resolution: {directory: ../canvas-compositor, type: directory}
+  '@blueheartsworkshop/canvas-compositor@0.1.0':
+    resolution: {integrity: sha512-rjSlJgUINdyNtEzJyn830jINb8wAa+5Rkx80U+ApFMnV+4Wz4p9+1vNSj+XB9yLfrVNt/oQXgrfd8Z4R7Xkl6A==}
     engines: {node: '>=20'}
 
-  '@blueheartsworkshop/canvas-editable-text@file:../konva-editable-text/packages/canvas':
-    resolution: {directory: ../konva-editable-text/packages/canvas, type: directory}
+  '@blueheartsworkshop/canvas-editable-text@0.2.0':
+    resolution: {integrity: sha512-9bkFcOWc1I1mvKD17tc5ioJSJjLzMj2AubECDaZJZvcNdxWypdHHG22nrYeQJoN6jF8jfPzki+n3DY/ehvKMCQ==}
     engines: {node: '>=20'}
     peerDependencies:
       react: '>=18.0.0'
@@ -186,16 +183,16 @@ packages:
       react:
         optional: true
 
-  '@blueheartsworkshop/canvas-layer-model@file:../canvas-layer-model':
-    resolution: {directory: ../canvas-layer-model, type: directory}
+  '@blueheartsworkshop/canvas-layer-model@0.1.0':
+    resolution: {integrity: sha512-L+CQtOQ5tAXAwSPYRzAjrMGkM3ub+HyTmSw3iFLGbRSKFiZw8DUz3geXplVQ4nYRDTuM/7fylT0e3P1icwAAAg==}
     engines: {node: '>=20'}
 
   '@blueheartsworkshop/canvas-magic-wand@0.3.0':
     resolution: {integrity: sha512-xBx15/xU0P5sYHyKwxWhSESXaY1mdCIOugwtywpjox5I7K9e1H0S78uay76PLAqyWejbovYP2epYDIcm58yfyg==}
     engines: {node: '>=20'}
 
-  '@blueheartsworkshop/canvas-mask-brush@file:../canvas-mask-brush':
-    resolution: {directory: ../canvas-mask-brush, type: directory}
+  '@blueheartsworkshop/canvas-mask-brush@0.1.0':
+    resolution: {integrity: sha512-bsNdExHKfheBKyyg7dr0C10au9yAObyQb68nX44GI6k3JYSX7axjOw7QcTInJ7eBaMDRzbAx3RQZSflX5FAnhg==}
     engines: {node: '>=20'}
 
   '@blueheartsworkshop/color-picker-core@0.5.3':
@@ -209,8 +206,8 @@ packages:
       react: '>=18'
       react-dom: '>=18'
 
-  '@blueheartsworkshop/editable-text-core@file:../konva-editable-text/packages/core':
-    resolution: {directory: ../konva-editable-text/packages/core, type: directory}
+  '@blueheartsworkshop/editable-text-core@0.2.0':
+    resolution: {integrity: sha512-YnZcYMrYomGqULeyavwosjH/czoVjHKFoAQiklv4pFqqIh68ydXSXhU1SMoTUafgK73XZtai6Dc+mUDEewSjRg==}
     engines: {node: '>=20'}
 
   '@blueheartsworkshop/react-promise-modal@0.1.4':
@@ -1197,21 +1194,21 @@ snapshots:
       '@babel/helper-string-parser': 7.29.20
       '@babel/helper-validator-identifier': 7.29.20
 
-  '@blueheartsworkshop/canvas-agent-kit@file:../canvas-agent-kit': {}
+  '@blueheartsworkshop/canvas-agent-kit@0.1.0': {}
 
-  '@blueheartsworkshop/canvas-compositor@file:../canvas-compositor': {}
+  '@blueheartsworkshop/canvas-compositor@0.1.0': {}
 
-  '@blueheartsworkshop/canvas-editable-text@file:../konva-editable-text/packages/canvas(react@19.3.1)':
+  '@blueheartsworkshop/canvas-editable-text@0.2.0(react@19.3.1)':
     dependencies:
-      '@blueheartsworkshop/editable-text-core': file:../konva-editable-text/packages/core
+      '@blueheartsworkshop/editable-text-core': 0.2.0
     optionalDependencies:
       react: 19.3.1
 
-  '@blueheartsworkshop/canvas-layer-model@file:../canvas-layer-model': {}
+  '@blueheartsworkshop/canvas-layer-model@0.1.0': {}
 
   '@blueheartsworkshop/canvas-magic-wand@0.3.0': {}
 
-  '@blueheartsworkshop/canvas-mask-brush@file:../canvas-mask-brush': {}
+  '@blueheartsworkshop/canvas-mask-brush@0.1.0': {}
 
   '@blueheartsworkshop/color-picker-core@0.5.3': {}
 
@@ -1221,7 +1218,7 @@ snapshots:
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
 
-  '@blueheartsworkshop/editable-text-core@file:../konva-editable-text/packages/core': {}
+  '@blueheartsworkshop/editable-text-core@0.2.0': {}
 
   '@blueheartsworkshop/react-promise-modal@0.1.4(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:

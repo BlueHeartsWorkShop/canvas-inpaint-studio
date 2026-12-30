@@ -16,12 +16,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@blueheartsworkshop/canvas-agent-kit": "file:../canvas-agent-kit",
-    "@blueheartsworkshop/canvas-compositor": "file:../canvas-compositor",
-    "@blueheartsworkshop/canvas-editable-text": "file:../konva-editable-text/packages/canvas",
-    "@blueheartsworkshop/canvas-layer-model": "file:../canvas-layer-model",
+    "@blueheartsworkshop/canvas-agent-kit": "^0.1.0",
+    "@blueheartsworkshop/canvas-compositor": "^0.1.0",
+    "@blueheartsworkshop/canvas-editable-text": "^0.2.0",
+    "@blueheartsworkshop/canvas-layer-model": "^0.1.0",
     "@blueheartsworkshop/canvas-magic-wand": "^0.3.0",
-    "@blueheartsworkshop/canvas-mask-brush": "file:../canvas-mask-brush",
+    "@blueheartsworkshop/canvas-mask-brush": "^0.1.0",
     "@blueheartsworkshop/color-picker-react": "^0.5.3",
     "@blueheartsworkshop/react-promise-modal": "^0.1.4",
     "canvas-viewport-cropper": "^0.3.0",

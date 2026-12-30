@@ -86,6 +86,22 @@ export function StudioCanvas({ engine }: StudioCanvasProps) {
     // Document checkerboard & background
     const docW = engine.doc.width;
     const docH = engine.doc.height;
+    const { rotation, flipX, flipY } = engine.cropState;
+    const hasCropTransform = rotation !== 0 || flipX || flipY;
+    const bounds = hasCropTransform ? engine.cropper.getRotatedBounds() : { width: docW, height: docH };
+
+    if (hasCropTransform) {
+      ctx.translate((docW - bounds.width) / 2, (docH - bounds.height) / 2);
+    }
+
+    ctx.save();
+    if (hasCropTransform) {
+      ctx.translate(bounds.width / 2, bounds.height / 2);
+      if (rotation) ctx.rotate((rotation * Math.PI) / 180);
+      if (flipX || flipY) ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);
+      ctx.translate(-docW / 2, -docH / 2);
+    }
+
     ctx.fillStyle = engine.doc.backgroundColor;
     ctx.fillRect(0, 0, docW, docH);
 
@@ -105,13 +121,15 @@ export function StudioCanvas({ engine }: StudioCanvasProps) {
         ctx.restore();
       } else if (layer.kind === 'text') {
         ctx.save();
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (!hasCropTransform) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
         ctx.globalAlpha = layer.opacity;
         ctx.globalCompositeOperation = layer.blendMode;
         renderEditableText(ctx, layer.textData, {
-          selected: selectedTextId === layer.id && (engine.activeTool === 'select' || engine.activeTool === 'text'),
+          selected: !hasCropTransform && selectedTextId === layer.id && (engine.activeTool === 'select' || engine.activeTool === 'text'),
           editing: false,
-          viewport: vp,
+          ...(hasCropTransform ? {} : { viewport: vp }),
           selectionColor: '#38bdf8',
         });
         ctx.restore();
@@ -141,6 +159,9 @@ export function StudioCanvas({ engine }: StudioCanvasProps) {
       ctx.restore();
     }
 
+    // End rotated/flipped document layer transform before drawing bounds overlays
+    ctx.restore();
+
     // Outpaint preview border
     if (engine.mode === 'outpaint') {
       const { top, right, bottom, left } = engine.outpaintPadding;
@@ -148,7 +169,7 @@ export function StudioCanvas({ engine }: StudioCanvasProps) {
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
       ctx.lineWidth = 2 / vp.zoom;
       ctx.setLineDash([8 / vp.zoom, 6 / vp.zoom]);
-      ctx.strokeRect(-left, -top, docW + left + right, docH + top + bottom);
+      ctx.strokeRect(-left, -top, bounds.width + left + right, bounds.height + top + bottom);
       ctx.restore();
     }
 
@@ -157,10 +178,10 @@ export function StudioCanvas({ engine }: StudioCanvasProps) {
       const { rect } = engine.cropState;
       ctx.save();
       ctx.fillStyle = 'rgba(2, 6, 23, 0.55)';
-      ctx.fillRect(0, 0, docW, rect.y);
-      ctx.fillRect(0, rect.y + rect.height, docW, docH - (rect.y + rect.height));
+      ctx.fillRect(0, 0, bounds.width, rect.y);
+      ctx.fillRect(0, rect.y + rect.height, bounds.width, bounds.height - (rect.y + rect.height));
       ctx.fillRect(0, rect.y, rect.x, rect.height);
-      ctx.fillRect(rect.x + rect.width, rect.y, docW - (rect.x + rect.width), rect.height);
+      ctx.fillRect(rect.x + rect.width, rect.y, bounds.width - (rect.x + rect.width), rect.height);
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 2 / vp.zoom;
       ctx.strokeRect(rect.x, rect.y, rect.width, rect.height);
@@ -170,7 +191,7 @@ export function StudioCanvas({ engine }: StudioCanvasProps) {
     // Document border
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
     ctx.lineWidth = 1 / vp.zoom;
-    ctx.strokeRect(0, 0, docW, docH);
+    ctx.strokeRect(0, 0, bounds.width, bounds.height);
 
     // Brush cursor preview
     if (cursorWorld && (engine.activeTool === 'brush' || engine.activeTool === 'eraser')) {
