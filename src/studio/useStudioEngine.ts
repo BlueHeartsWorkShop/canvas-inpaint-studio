@@ -1,0 +1,1198 @@
+import {
+  createDefaultAgentRegistry,
+  type AgentSettings,
+  type CanvasAgentEvent,
+  type CanvasAgentHost,
+  type EvaluateResultOutput,
+  type OutpaintPadding,
+} from '@blueheartsworkshop/canvas-agent-kit';
+import {
+  buildInpaintBundle,
+  type CompositorCropTransform,
+  type CompositorLayer,
+  exportCompositeBlob,
+} from '@blueheartsworkshop/canvas-compositor';
+import {
+  CanvasEditableTextController,
+  type EditableTextSnapshot,
+} from '@blueheartsworkshop/canvas-editable-text';
+import {
+  addLayer,
+  type CanvasDocument,
+  type CanvasLayer,
+  createDocument,
+  LayerDocumentStore,
+  removeLayer,
+  reorderLayer,
+  setLayerOpacity,
+  setLayerVisibility,
+  type TextLayer,
+  updateLayer,
+} from '@blueheartsworkshop/canvas-layer-model';
+import {
+  combineMasks,
+  contoursToPath2D,
+  dilateMask,
+  erodeMask,
+  floodFill,
+  invertMask,
+  simplifyContours,
+  traceContours,
+} from '@blueheartsworkshop/canvas-magic-wand';
+import {
+  type BrushMode,
+  type BrushSettings,
+  isEmptyBounds,
+  MaskBrushEngine,
+} from '@blueheartsworkshop/canvas-mask-brush';
+import { CropperController, type CropState, ViewportController, type ViewportState } from 'canvas-viewport-cropper';
+import { EditorCore, type ToolDefinition, type TransactionContext } from 'editor-command-core';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { blobToDataURL, type InpaintProviderSettings } from '../ai/plugin';
+import { createDefaultPluginRegistry } from '../ai/providers';
+import { createSampleArtworkDataUrl, loadImageElement } from './sample-artwork';
+
+export type StudioToolId = 'select' | 'pan' | 'crop' | 'magic-wand' | 'brush' | 'eraser' | 'text';
+
+const DEFAULT_WIDTH = 768;
+const DEFAULT_HEIGHT = 512;
+
+export interface MagicWandOptions {
+  tolerance: number;
+  contiguous: boolean;
+  combineOp: 'replace' | 'add' | 'subtract';
+}
+
+export type OutpaintPaddingState = OutpaintPadding;
+
+interface InpaintOverrides {
+  prompt?: string;
+  mode?: 'inpaint' | 'outpaint';
+  outpaintPadding?: OutpaintPaddingState;
+  signal?: AbortSignal;
+  negativePrompt?: string;
+  strength?: number;
+}
+
+interface InpaintResult {
+  ok: boolean;
+  layerId?: string;
+  revisedPrompt?: string;
+  message: string;
+}
+
+const ASPECT_RATIOS = { '16:9': 16 / 9, '9:16': 9 / 16, '1:1': 1, '4:3': 4 / 3 };
+const PADDING_SIDES = ['top', 'right', 'bottom', 'left'] as const;
+
+function mergePadding(current: OutpaintPadding, patch?: Partial<OutpaintPadding>): OutpaintPadding {
+  const padding = { ...current };
+  for (const side of PADDING_SIDES) {
+    const value = patch?.[side];
+    if (value !== undefined && Number.isFinite(value)) padding[side] = Math.max(0, Math.round(value));
+  }
+  return padding;
+}
+
+export interface StudioStatus {
+  busy: boolean;
+  message: string;
+  error: string | null;
+}
+
+const TOOL_DEFINITIONS: ToolDefinition<StudioToolId, unknown>[] = [
+  { id: 'select', label: '선택', shortcut: 'v' },
+  { id: 'pan', label: '팬 (이동)', shortcut: 'h', holdShortcut: 'Space' },
+  { id: 'crop', label: '크롭', shortcut: 'c' },
+  { id: 'magic-wand', label: '매직 완드', shortcut: 'w' },
+  { id: 'brush', label: '마스크 브러시', shortcut: 'b' },
+  { id: 'eraser', label: '마스크 지우개', shortcut: 'e' },
+  { id: 'text', label: '텍스트', shortcut: 't' },
+];
+
+export function useStudioEngine() {
+  const [version, setVersion] = useState(0);
+  const bump = useCallback(() => setVersion((v) => v + 1), []);
+
+  const agentRegistry = useMemo(() => createDefaultAgentRegistry(), []);
+  const registry = useMemo(() => createDefaultPluginRegistry(), []);
+  const core = useMemo(
+    () =>
+      new EditorCore<StudioToolId, unknown>({
+        history: { maxDepth: 100 },
+        toolset: {
+          initialTool: 'brush',
+          tools: TOOL_DEFINITIONS,
+          context: {},
+        },
+      }),
+    [],
+  );
+
+  const docStore = useMemo(
+    () =>
+      new LayerDocumentStore(
+        createDocument({
+          name: 'Studio Project',
+          width: DEFAULT_WIDTH,
+          height: DEFAULT_HEIGHT,
+          backgroundColor: '#0f172a',
+        }),
+      ),
+    [],
+  );
+
+  const viewport = useMemo(
+    () =>
+      new ViewportController({
+        minZoom: 0.2,
+        maxZoom: 12,
+      }),
+    [],
+  );
+
+  const cropper = useMemo(
+    () =>
+      new CropperController({
+        width: DEFAULT_WIDTH,
+        height: DEFAULT_HEIGHT,
+      }),
+    [],
+  );
+
+  const maskEngineRef = useRef<MaskBrushEngine>(new MaskBrushEngine(DEFAULT_WIDTH, DEFAULT_HEIGHT));
+  const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const contourPathRef = useRef<Path2D | null>(null);
+  const textControllerRef = useRef<CanvasEditableTextController | null>(null);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const agentAbortRef = useRef<AbortController | null>(null);
+  const agentTransactionDepth = useRef(0);
+  const nextLayerNumber = useRef(0);
+  const [activeAgentId, setActiveAgentId] = useState('local-planner');
+  const [agentSettingsMap, setAgentSettingsMap] = useState<Record<string, AgentSettings>>(() =>
+    Object.fromEntries(agentRegistry.list().map((adapter) => [adapter.id, agentRegistry.getDefaultSettings(adapter.id)])),
+  );
+  const [agentInstruction, setAgentInstruction] = useState('16:9 비율로 아웃페인트 확장하고 마스크를 살짝 팽창해줘');
+  const [agentEvents, setAgentEvents] = useState<CanvasAgentEvent[]>([]);
+  const [agentStatus, setAgentStatus] = useState<StudioStatus>({ busy: false, message: '준비됨', error: null });
+
+  const [primaryColor, setPrimaryColor] = useState('#38bdf8');
+  const [brushSettings, setBrushSettings] = useState<Omit<BrushSettings, 'mode'>>({
+    radius: 26,
+    hardness: 0.65,
+    opacity: 0.9,
+    spacing: 0.22,
+    pressureSensitivity: true,
+  });
+  const [wandOptions, setWandOptions] = useState<MagicWandOptions>({
+    tolerance: 36,
+    contiguous: true,
+    combineOp: 'replace',
+  });
+  const [maskVisible, setMaskVisible] = useState(true);
+  const [activeProviderId, setActiveProviderId] = useState<string>(registry.getActiveId() ?? 'local-demo');
+  const [providerSettingsMap, setProviderSettingsMap] = useState<Record<string, InpaintProviderSettings>>(() => {
+    const map: Record<string, InpaintProviderSettings> = {};
+    for (const plugin of registry.list()) {
+      map[plugin.id] = registry.getDefaultSettings(plugin);
+    }
+    return map;
+  });
+  const [prompt, setPrompt] = useState('glowing aurora sky over the mountains');
+  const [mode, setModeState] = useState<'inpaint' | 'outpaint'>('inpaint');
+  const [outpaintPadding, setOutpaintPaddingState] = useState<OutpaintPaddingState>({
+    top: 0,
+    right: 64,
+    bottom: 0,
+    left: 64,
+  });
+  const modeRef = useRef(mode);
+  const paddingRef = useRef(outpaintPadding);
+  const setMode = useCallback((next: typeof mode) => {
+    modeRef.current = next;
+    setModeState(next);
+  }, []);
+  const setOutpaintPadding = useCallback((
+    update: OutpaintPaddingState | ((previous: OutpaintPaddingState) => OutpaintPaddingState),
+  ) => {
+    const next = typeof update === 'function' ? update(paddingRef.current) : update;
+    paddingRef.current = next;
+    setOutpaintPaddingState(next);
+  }, []);
+  const [status, setStatus] = useState<StudioStatus>({
+    busy: false,
+    message: '준비됨',
+    error: null,
+  });
+
+  const refreshContours = useCallback(() => {
+    const binary = maskEngineRef.current.toBinaryMask(128);
+    if (isEmptyBounds(binary.bounds)) {
+      contourPathRef.current = null;
+      return;
+    }
+    const contours = simplifyContours(traceContours(binary), 1.2);
+    contourPathRef.current = contoursToPath2D(contours);
+  }, []);
+
+  // Load initial sample artwork once
+  useEffect(() => {
+    const sampleUrl = createSampleArtworkDataUrl(DEFAULT_WIDTH, DEFAULT_HEIGHT);
+    if (!sampleUrl) return;
+    let cancelled = false;
+    loadImageElement(sampleUrl)
+      .then((img) => {
+        if (cancelled) return;
+        imageCacheRef.current.set(sampleUrl, img);
+        docStore.dispatch((doc) => {
+          if (doc.layers.length > 0) return doc;
+          let next = addLayer(doc, {
+            id: 'bg-sample',
+            kind: 'image',
+            name: '원본 이미지',
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'source-over',
+            x: 0,
+            y: 0,
+            rotation: 0,
+            width: DEFAULT_WIDTH,
+            height: DEFAULT_HEIGHT,
+            src: sampleUrl,
+          });
+          next = addLayer(next, {
+            id: 'mask-main',
+            kind: 'mask',
+            name: '인페인트 마스크',
+            visible: true,
+            locked: false,
+            opacity: 0.5,
+            blendMode: 'source-over',
+            x: 0,
+            y: 0,
+            rotation: 0,
+            width: DEFAULT_WIDTH,
+            height: DEFAULT_HEIGHT,
+            tintColor: '#fb7185',
+          });
+          next = addLayer(next, {
+            id: 'text-title',
+            kind: 'text',
+            name: '제목 텍스트',
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'source-over',
+            x: 42,
+            y: 420,
+            rotation: 0,
+            textData: {
+              version: 1,
+              id: 'text-title',
+              text: 'Canvas Inpaint Studio',
+              x: 42,
+              y: 420,
+              width: 340,
+              height: 48,
+              fontSize: 30,
+              fontFamily: 'system-ui, sans-serif',
+              fontStyle: 'bold',
+              fill: '#f8fafc',
+              align: 'left',
+              lineHeight: 1.2,
+              padding: 6,
+              rotation: 0,
+            },
+          });
+          return next;
+        });
+        bump();
+      })
+      .catch(() => {
+        // Ignore in headless test environment
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [docStore, bump]);
+
+  // Subscribe to core stores & bind keyboard shortcuts
+  useEffect(() => {
+    const unsubDoc = docStore.subscribe(bump);
+    const unsubVp = viewport.subscribe(bump);
+    const unsubCrop = cropper.subscribe(bump);
+    const unsubTool = core.toolset.subscribe(bump);
+    const unsubHist = core.history.subscribe(bump);
+    const unsubReg = registry.subscribe(() => {
+      setActiveProviderId(registry.getActiveId() ?? 'local-demo');
+      bump();
+    });
+    const unbindShortcuts = core.toolset.bindShortcuts(window);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (agentAbortRef.current) return;
+        if (e.shiftKey) void core.history.redo();
+        else void core.history.undo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      agentAbortRef.current?.abort();
+      activeAbortRef.current?.abort();
+      unsubDoc();
+      unsubVp();
+      unsubCrop();
+      unsubTool();
+      unsubHist();
+      unsubReg();
+      unbindShortcuts();
+      window.removeEventListener('keydown', onKeyDown);
+      textControllerRef.current?.destroy();
+      textControllerRef.current = null;
+    };
+  }, [core, docStore, viewport, cropper, registry, bump]);
+
+  const doc = docStore.getSnapshot();
+  const activeTool = core.toolset.getSnapshot().activeTool;
+  const viewportState: ViewportState = viewport.getState();
+  const cropState: CropState = cropper.getState();
+
+  const setTool = useCallback(
+    (tool: StudioToolId) => {
+      core.toolset.activate(tool);
+      bump();
+    },
+    [core, bump],
+  );
+
+  const buildCompositorLayers = useCallback(
+    (snapshot: CanvasDocument, includeMasks = false): CompositorLayer[] => {
+      const result: CompositorLayer[] = [];
+      for (const layer of snapshot.layers) {
+        if (!layer.visible || layer.opacity <= 0) continue;
+        if (layer.kind === 'image' || layer.kind === 'raster') {
+          if (!layer.src) continue;
+          const img = imageCacheRef.current.get(layer.src);
+          if (!img) continue;
+          result.push({
+            kind: layer.kind,
+            source: img,
+            x: layer.x,
+            y: layer.y,
+            width: layer.width,
+            height: layer.height,
+            rotation: layer.rotation,
+            opacity: layer.opacity,
+            blendMode: layer.blendMode,
+            visible: layer.visible,
+          });
+        } else if (layer.kind === 'text') {
+          result.push({
+            kind: 'text',
+            textData: layer.textData,
+            opacity: layer.opacity,
+            blendMode: layer.blendMode,
+            visible: layer.visible,
+          });
+        } else if (layer.kind === 'mask' && includeMasks) {
+          result.push({
+            kind: 'mask',
+            data: maskEngineRef.current.getAlphaMask().data,
+            width: maskEngineRef.current.width,
+            height: maskEngineRef.current.height,
+            isBinary: false,
+            tintColor: [251, 113, 133],
+            opacity: layer.opacity,
+            visible: layer.visible,
+          });
+        }
+      }
+      return result;
+    },
+    [],
+  );
+
+  const commitDocumentChange = useCallback(
+    (label: string, updater: (prev: CanvasDocument) => CanvasDocument, tx?: TransactionContext) => {
+      if (!tx && agentAbortRef.current) return;
+      const before = docStore.getSnapshot();
+      const after = updater(before);
+      if (after === before) return;
+      const command = {
+        label,
+        execute: () => {
+          docStore.setSnapshot(after);
+          bump();
+        },
+        undo: () => {
+          docStore.setSnapshot(before);
+          bump();
+        },
+      };
+      return tx ? tx.execute(command) : core.history.execute(command);
+    },
+    [core, docStore, bump],
+  );
+
+  const loadImageFile = useCallback(
+    async (file: File) => {
+      if (agentAbortRef.current) return;
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error ?? new Error('파일 읽기 실패'));
+        reader.readAsDataURL(file);
+      });
+      const img = await loadImageElement(dataUrl);
+      if (agentAbortRef.current) return;
+      imageCacheRef.current.set(dataUrl, img);
+
+      const scale = Math.min(1, 1024 / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+
+      const beforeDoc = docStore.getSnapshot();
+      const nextDoc = createDocument({
+        name: file.name,
+        width: w,
+        height: h,
+        backgroundColor: '#0f172a',
+        layers: [
+          {
+            id: `img-${Date.now()}`,
+            kind: 'image',
+            name: file.name,
+            visible: true,
+            locked: false,
+            opacity: 1,
+            blendMode: 'source-over',
+            x: 0,
+            y: 0,
+            rotation: 0,
+            width: w,
+            height: h,
+            src: dataUrl,
+          },
+          {
+            id: 'mask-main',
+            kind: 'mask',
+            name: '인페인트 마스크',
+            visible: true,
+            locked: false,
+            opacity: 0.5,
+            blendMode: 'source-over',
+            x: 0,
+            y: 0,
+            rotation: 0,
+            width: w,
+            height: h,
+            tintColor: '#fb7185',
+          },
+        ],
+      });
+
+      maskEngineRef.current = new MaskBrushEngine(w, h);
+      contourPathRef.current = null;
+      cropper.setImageSize({ width: w, height: h });
+      cropper.reset();
+      docStore.setSnapshot(nextDoc);
+      setStatus({ busy: false, message: `이미지 로드됨 (${w}×${h})`, error: null });
+      void beforeDoc;
+      bump();
+    },
+    [docStore, cropper, bump],
+  );
+
+  const runMagicWand = useCallback(
+    async (worldX: number, worldY: number, options = wandOptions, tx?: TransactionContext) => {
+      if (!tx && agentAbortRef.current) return false;
+      const currentDoc = docStore.getSnapshot();
+      const seedX = Math.floor(worldX);
+      const seedY = Math.floor(worldY);
+      if (!Number.isFinite(seedX) || !Number.isFinite(seedY) ||
+          seedX < 0 || seedY < 0 || seedX >= currentDoc.width || seedY >= currentDoc.height) return false;
+
+      const sampleCanvas = document.createElement('canvas');
+      sampleCanvas.width = currentDoc.width;
+      sampleCanvas.height = currentDoc.height;
+      const sctx = sampleCanvas.getContext('2d');
+      if (!sctx) return false;
+      sctx.fillStyle = currentDoc.backgroundColor;
+      sctx.fillRect(0, 0, currentDoc.width, currentDoc.height);
+      for (const layer of currentDoc.layers) {
+        if (!layer.visible || layer.kind !== 'image') continue;
+        const img = imageCacheRef.current.get(layer.src);
+        if (img) sctx.drawImage(img, layer.x, layer.y, layer.width, layer.height);
+      }
+
+      const imgData = sctx.getImageData(0, 0, currentDoc.width, currentDoc.height);
+      let beforeMask: Uint8Array;
+      const command = {
+        label: '매직 완드 선택',
+        execute: () => {
+          beforeMask = new Uint8Array(maskEngineRef.current.getAlphaMask().data);
+          const hit = floodFill(
+            { data: imgData.data, width: currentDoc.width, height: currentDoc.height },
+            seedX,
+            seedY,
+            {
+              tolerance: options.tolerance,
+              contiguous: options.contiguous,
+              connectivity: 4,
+              colorMetric: 'max-channel',
+            },
+          );
+          const combined = combineMasks(maskEngineRef.current.toBinaryMask(128), hit, options.combineOp);
+          const nextEngine = new MaskBrushEngine(currentDoc.width, currentDoc.height, combined);
+          maskEngineRef.current.getAlphaMask().data.set(nextEngine.getAlphaMask().data);
+          refreshContours();
+          bump();
+        },
+        undo: () => {
+          maskEngineRef.current.getAlphaMask().data.set(beforeMask);
+          refreshContours();
+          bump();
+        },
+      };
+      if (tx) await tx.execute(command);
+      else await core.executeQueued(command).promise;
+      setStatus({ busy: false, message: `매직 완드 선택 완료 (허용오차 ${options.tolerance})`, error: null });
+      return true;
+    },
+    [core, docStore, wandOptions, refreshContours, bump],
+  );
+
+  const applyMaskMorphology = useCallback(
+    (op: 'dilate' | 'erode' | 'invert' | 'clear', iterations = 1, tx?: TransactionContext) => {
+      if (!tx && agentAbortRef.current) return;
+      const count = Math.min(8, Math.max(1, Math.trunc(iterations) || 1));
+      const before = new Uint8Array(maskEngineRef.current.getAlphaMask().data);
+      const after = new Uint8Array(before.length);
+      if (op !== 'clear') {
+        let binary = maskEngineRef.current.toBinaryMask(128);
+        if (op === 'invert') binary = invertMask(binary);
+        else {
+          const morph = op === 'dilate' ? dilateMask : erodeMask;
+          for (let i = 0; i < count; i++) binary = morph(binary, 4);
+        }
+        for (let i = 0; i < binary.data.length; i++) {
+          after[i] = (binary.data[i] ?? 0) !== 0 ? 255 : 0;
+        }
+      }
+      const command = {
+        label: `마스크 ${op}`,
+        execute: () => {
+          maskEngineRef.current.getAlphaMask().data.set(after);
+          refreshContours();
+          bump();
+        },
+        undo: () => {
+          maskEngineRef.current.getAlphaMask().data.set(before);
+          refreshContours();
+          bump();
+        },
+      };
+      return tx ? tx.execute(command) : core.history.execute(command);
+    },
+    [core, refreshContours, bump],
+  );
+
+  const startBrushStroke = useCallback(
+    (worldX: number, worldY: number, modeOverride?: BrushMode, pressure = 1) => {
+      if (agentAbortRef.current) return;
+      const modeToUse: BrushMode = modeOverride ?? (activeTool === 'eraser' ? 'erase' : 'paint');
+      maskEngineRef.current.beginStroke({ x: worldX, y: worldY, pressure }, { ...brushSettings, mode: modeToUse });
+      bump();
+    },
+    [activeTool, brushSettings, bump],
+  );
+
+  const moveBrushStroke = useCallback(
+    (worldX: number, worldY: number, pressure = 1) => {
+      if (!maskEngineRef.current.isStroking) return;
+      maskEngineRef.current.moveStroke({ x: worldX, y: worldY, pressure });
+      bump();
+    },
+    [bump],
+  );
+
+  const endBrushStroke = useCallback(() => {
+    const res = maskEngineRef.current.endStroke();
+    if (!res || isEmptyBounds(res.dirtyBounds)) {
+      refreshContours();
+      bump();
+      return;
+    }
+    refreshContours();
+    const { dirtyBounds, beforePatch, afterPatch, stroke } = res;
+    void core.history.execute({
+      label: stroke.mode === 'erase' ? '마스크 지우개' : '마스크 브러시',
+      execute: () => {
+        maskEngineRef.current.applyPatch(dirtyBounds, afterPatch);
+        refreshContours();
+        bump();
+      },
+      undo: () => {
+        maskEngineRef.current.applyPatch(dirtyBounds, beforePatch);
+        refreshContours();
+        bump();
+      },
+    });
+  }, [core, refreshContours, bump]);
+
+  const createTextLayer = useCallback((text = '새 텍스트', color = primaryColor, tx?: TransactionContext) => {
+    const id = `text-${Date.now()}-${++nextLayerNumber.current}`;
+    const newLayer: TextLayer = {
+      id,
+      kind: 'text',
+      name: '새 텍스트',
+      visible: true,
+      locked: false,
+      opacity: 1,
+      blendMode: 'source-over',
+      x: 60,
+      y: 100,
+      rotation: 0,
+      textData: {
+        version: 1,
+        id,
+        text,
+        x: 60,
+        y: 100,
+        width: 180,
+        height: 44,
+        fontSize: 28,
+        fontFamily: 'system-ui, sans-serif',
+        fontStyle: 'bold',
+        fill: color,
+        align: 'left',
+        lineHeight: 1.2,
+        padding: 6,
+        rotation: 0,
+      },
+    };
+    return commitDocumentChange('텍스트 추가', (d) => addLayer(d, newLayer), tx);
+  }, [primaryColor, commitDocumentChange]);
+
+  const addTextLayer = useCallback(() => {
+    if (agentAbortRef.current) return;
+    void createTextLayer();
+    setTool('text');
+  }, [createTextLayer, setTool]);
+
+  const updateTextSnapshot = useCallback(
+    (layerId: string, snapshot: EditableTextSnapshot) => {
+      if (agentAbortRef.current) return;
+      docStore.dispatch((d) =>
+        updateLayer<TextLayer>(d, layerId, {
+          x: snapshot.x,
+          y: snapshot.y,
+          rotation: snapshot.rotation,
+          textData: snapshot,
+        }),
+      );
+      bump();
+    },
+    [docStore, bump],
+  );
+
+  const toggleLayerVisibility = useCallback(
+    (id: string, visible: boolean) => {
+      commitDocumentChange('레이어 가시성', (d) => setLayerVisibility(d, id, visible));
+    },
+    [commitDocumentChange],
+  );
+
+  const changeLayerOpacity = useCallback(
+    (id: string, opacity: number) => {
+      if (agentAbortRef.current) return;
+      docStore.dispatch((d) => setLayerOpacity(d, id, opacity));
+      bump();
+    },
+    [docStore, bump],
+  );
+
+  const deleteLayer = useCallback(
+    (id: string) => {
+      commitDocumentChange('레이어 삭제', (d) => removeLayer(d, id));
+    },
+    [commitDocumentChange],
+  );
+
+  const moveLayer = useCallback(
+    (id: string, toIndex: number) => {
+      commitDocumentChange('레이어 순서 변경', (d) => reorderLayer(d, id, toIndex));
+    },
+    [commitDocumentChange],
+  );
+
+  const updateProviderSettings = useCallback((providerId: string, settings: InpaintProviderSettings) => {
+    setProviderSettingsMap((prev) => ({
+      ...prev,
+      [providerId]: { ...prev[providerId], ...settings },
+    }));
+  }, []);
+
+  const selectProvider = useCallback(
+    (providerId: string) => {
+      registry.setActiveId(providerId);
+      setActiveProviderId(providerId);
+    },
+    [registry],
+  );
+
+  const cancelInpaint = useCallback(() => {
+    activeAbortRef.current?.abort();
+  }, []);
+
+  const runInpaint = useCallback(async (overrides: InpaintOverrides = {}, tx?: TransactionContext): Promise<InpaintResult> => {
+    const fail = (message: string) => {
+      setStatus({ busy: false, message: '', error: message });
+      return { ok: false, message };
+    };
+    if (activeAbortRef.current || (!tx && agentAbortRef.current)) {
+      return { ok: false, message: '다른 AI 작업이 실행 중입니다.' };
+    }
+    const plugin = registry.getActive();
+    if (!plugin) return fail('선택된 AI 프로바이더가 없습니다.');
+
+    const settings = providerSettingsMap[plugin.id] ?? {};
+    const validationError = plugin.validateSettings(settings);
+    if (validationError) return fail(validationError);
+
+    const requestMode = overrides.mode ?? modeRef.current;
+    const padding = overrides.outpaintPadding ?? paddingRef.current;
+    const abortController = new AbortController();
+    const abort = () => abortController.abort();
+    overrides.signal?.addEventListener('abort', abort, { once: true });
+    activeAbortRef.current = abortController;
+    setStatus({ busy: true, message: `${plugin.name} 실행 중...`, error: null });
+
+    try {
+      overrides.signal?.throwIfAborted();
+      const currentDoc = docStore.getSnapshot();
+      const compLayers = buildCompositorLayers(currentDoc, false);
+      const cropState = cropper.getState();
+      const cropTransform: CompositorCropTransform | undefined =
+        cropState.rotation !== 0 ||
+        cropState.flipX ||
+        cropState.flipY ||
+        cropState.rect.x !== 0 ||
+        cropState.rect.y !== 0 ||
+        cropState.rect.width !== currentDoc.width ||
+        cropState.rect.height !== currentDoc.height
+          ? cropState
+          : undefined;
+
+      const bundle = await buildInpaintBundle(compLayers, {
+        width: currentDoc.width,
+        height: currentDoc.height,
+        mask: maskEngineRef.current.getAlphaMask().data,
+        maskIsBinary: false,
+        maskThreshold: 64,
+        backgroundColor: currentDoc.backgroundColor,
+        crop: cropTransform,
+        outpaintPadding: requestMode === 'outpaint' ? padding : undefined,
+        preferOffscreen: false,
+      });
+      abortController.signal.throwIfAborted();
+
+      const response = await plugin.execute({
+        imageBlob: bundle.imageBlob,
+        maskBlob: bundle.maskBlob,
+        width: bundle.width,
+        height: bundle.height,
+        prompt: overrides.prompt ?? prompt,
+        negativePrompt: overrides.negativePrompt,
+        strength: overrides.strength,
+        mode: requestMode,
+        signal: abortController.signal,
+        settings,
+      });
+
+      abortController.signal.throwIfAborted();
+      const resultDataUrl = await blobToDataURL(response.imageBlob);
+      const resultImg = await loadImageElement(resultDataUrl);
+      abortController.signal.throwIfAborted();
+      imageCacheRef.current.set(resultDataUrl, resultImg);
+
+      const newLayer: CanvasLayer = {
+        id: `ai-${Date.now()}-${++nextLayerNumber.current}`,
+        kind: 'image',
+        name: `AI (${plugin.id === 'local-demo' ? 'Demo' : 'Result'})`,
+        visible: true,
+        locked: false,
+        opacity: 1,
+        blendMode: 'source-over',
+        x: 0,
+        y: 0,
+        rotation: 0,
+        width: currentDoc.width,
+        height: currentDoc.height,
+        src: resultDataUrl,
+      };
+
+      await commitDocumentChange('AI 인페인팅 적용', (d) => addLayer(d, newLayer), tx);
+      const message = response.revisedPrompt ? `완료: ${response.revisedPrompt}` : 'AI 인페인팅 완료';
+      setStatus({ busy: false, message, error: null });
+      return { ok: true, layerId: newLayer.id, revisedPrompt: response.revisedPrompt, message };
+    } catch (err) {
+      if (abortController.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        const message = '작업이 취소되었습니다.';
+        setStatus({ busy: false, message, error: null });
+        return { ok: false, message };
+      }
+      return fail(err instanceof Error ? err.message : String(err));
+    } finally {
+      overrides.signal?.removeEventListener('abort', abort);
+      activeAbortRef.current = null;
+    }
+  }, [registry, providerSettingsMap, docStore, buildCompositorLayers, cropper, prompt, commitDocumentChange]);
+
+  const createStudioAgentHost = (signal?: AbortSignal): CanvasAgentHost => {
+    let transaction: TransactionContext | undefined;
+    let resultLayerId: string | undefined;
+
+    const requireTransaction = () => {
+      signal?.throwIfAborted();
+      if (!transaction) throw new Error('에이전트 편집에는 트랜잭션이 필요합니다.');
+      return transaction;
+    };
+
+    const inspectCanvas: CanvasAgentHost['inspectCanvas'] = async () => {
+      const { width, height, layers } = docStore.getSnapshot();
+      const alpha = maskEngineRef.current.getAlphaMask();
+      let minX = alpha.width;
+      let minY = alpha.height;
+      let maxX = -1;
+      let maxY = -1;
+      let sum = 0;
+      for (let i = 0; i < alpha.data.length; i++) {
+        const value = alpha.data[i] ?? 0;
+        if (!value) continue;
+        sum += value;
+        const x = i % alpha.width;
+        const y = Math.floor(i / alpha.width);
+        minX = Math.min(minX, x);
+        minY = Math.min(minY, y);
+        maxX = Math.max(maxX, x);
+        maxY = Math.max(maxY, y);
+      }
+      return {
+        width,
+        height,
+        mode: modeRef.current,
+        layers: layers.map(({ id, kind, name, visible, opacity }) => ({ id, kind, name, visible, opacity })),
+        maskAlphaRatio: alpha.data.length ? sum / (255 * alpha.data.length) : 0,
+        maskBounds: maxX < 0 ? null : { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 },
+      };
+    };
+
+    const configureMode = async (nextMode: typeof mode, padding: OutpaintPadding) => {
+      const tx = requireTransaction();
+      const previousMode = modeRef.current;
+      const previousPadding = paddingRef.current;
+      if (nextMode === previousMode && PADDING_SIDES.every((side) => padding[side] === previousPadding[side])) return;
+      await tx.execute({
+        label: 'AI 생성 설정',
+        execute: () => {
+          setMode(nextMode);
+          setOutpaintPadding(padding);
+        },
+        undo: () => {
+          setMode(previousMode);
+          setOutpaintPadding(previousPadding);
+        },
+      });
+    };
+
+    return {
+      inspectCanvas,
+      async refineMask({ operation, iterations, point, tolerance, contiguous }) {
+        const tx = requireTransaction();
+        let ok = true;
+        if (operation === 'magic-wand') {
+          ok = !!point && await runMagicWand(point.x, point.y, {
+            tolerance: tolerance ?? wandOptions.tolerance,
+            contiguous: contiguous ?? wandOptions.contiguous,
+            combineOp: 'replace',
+          }, tx);
+        } else {
+          await applyMaskMorphology(operation, iterations, tx);
+        }
+        return {
+          ok,
+          operation,
+          maskAlphaRatio: (await inspectCanvas()).maskAlphaRatio,
+          message: ok ? '마스크 편집 완료' : '캔버스에서 매직 완드를 적용할 좌표가 필요합니다.',
+        };
+      },
+      async configureOutpaint({ aspectRatio, padding: patch }) {
+        const { width, height } = docStore.getSnapshot();
+        let padding = paddingRef.current;
+        if (aspectRatio) {
+          const ratio = ASPECT_RATIOS[aspectRatio];
+          const extraWidth = Math.max(0, Math.round(height * ratio) - width);
+          const extraHeight = Math.max(0, Math.round(width / ratio) - height);
+          const left = Math.floor(extraWidth / 2);
+          const top = Math.floor(extraHeight / 2);
+          padding = { top, right: extraWidth - left, bottom: extraHeight - top, left };
+        }
+        padding = mergePadding(padding, patch);
+        await configureMode('outpaint', padding);
+        return {
+          ok: true,
+          mode: 'outpaint',
+          padding,
+          targetWidth: width + padding.left + padding.right,
+          targetHeight: height + padding.top + padding.bottom,
+        };
+      },
+      async runInpaint(input) {
+        const tx = requireTransaction();
+        const requestMode = input.mode ?? modeRef.current;
+        const padding = mergePadding(paddingRef.current, input.outpaintPadding);
+        const result = await runInpaint({ ...input, mode: requestMode, outpaintPadding: padding, signal }, tx);
+        if (result.ok) {
+          resultLayerId = result.layerId;
+          await configureMode(requestMode, padding);
+        }
+        return { ...result, mode: requestMode, prompt: input.prompt };
+      },
+      async evaluateResult({ expectedMode }): Promise<EvaluateResultOutput> {
+        const snapshot = await inspectCanvas();
+        const alpha = maskEngineRef.current.getAlphaMask();
+        if (snapshot.width !== alpha.width || snapshot.height !== alpha.height ||
+            alpha.data.length !== snapshot.width * snapshot.height) {
+          return { pass: false, score: 0, feedback: '마스크와 캔버스 크기가 일치하지 않습니다.' };
+        }
+        if (expectedMode && snapshot.mode !== expectedMode) {
+          return { pass: false, score: 0.3, feedback: '현재 생성 모드가 요청과 일치하지 않습니다.' };
+        }
+        const visible = snapshot.layers.filter((layer) => layer.visible && layer.opacity > 0 && layer.kind !== 'mask');
+        if (!visible.length || (resultLayerId && !visible.some((layer) => layer.id === resultLayerId))) {
+          return { pass: false, score: 0.3, feedback: '표시할 결과 레이어가 없습니다.' };
+        }
+        if (resultLayerId && snapshot.mode === 'inpaint' && snapshot.maskAlphaRatio === 0) {
+          return { pass: false, score: 0.5, feedback: '인페인팅 마스크가 비어 있습니다.', suggestedMaskOp: 'dilate' };
+        }
+        if (resultLayerId && snapshot.mode === 'inpaint' && snapshot.maskAlphaRatio === 1) {
+          return { pass: false, score: 0.5, feedback: '인페인팅 마스크가 캔버스 전체를 덮고 있습니다.', suggestedMaskOp: 'erode' };
+        }
+        return { pass: true, score: 1, feedback: '레이어와 마스크 상태를 확인했습니다.' };
+      },
+      async editTextOrCrop({ action, text, layerId, color, degrees }) {
+        const tx = requireTransaction();
+        if (action === 'add-text') {
+          await createTextLayer(text, color, tx);
+        } else if (action === 'update-text') {
+          const layer = docStore.getSnapshot().layers.find((candidate) =>
+            candidate.kind === 'text' && (layerId ? candidate.id === layerId : !candidate.locked),
+          );
+          if (!layer || layer.kind !== 'text' || layer.locked) {
+            return { ok: false, action, message: '편집할 수 있는 텍스트 레이어가 없습니다.' };
+          }
+          await commitDocumentChange('텍스트 수정', (d) => updateLayer<TextLayer>(d, layer.id, {
+            textData: { ...layer.textData, text: text ?? layer.textData.text, fill: color ?? layer.textData.fill },
+          }), tx);
+        } else {
+          const before = cropper.getState();
+          await tx.execute({
+            label: '크롭 편집',
+            execute: () => {
+              if (action === 'crop-rotate') cropper.rotateBy(degrees ?? 90);
+              else if (action === 'crop-flip-x') cropper.toggleFlipX();
+              else cropper.reset();
+            },
+            undo: () => {
+              cropper.setRotation(before.rotation);
+              cropper.setFlip(before.flipX, before.flipY);
+              cropper.setAspectRatio(before.aspectRatio);
+              cropper.setRect(before.rect);
+            },
+          });
+        }
+        return { ok: true, action, message: '편집 완료' };
+      },
+      async runInTransaction<T>(label: string, fn: () => Promise<T>): Promise<T> {
+        signal?.throwIfAborted();
+        if (agentTransactionDepth.current > 0) return fn();
+        return core.transactionQueued(label, async (tx) => {
+          transaction = tx;
+          agentTransactionDepth.current++;
+          try {
+            signal?.throwIfAborted();
+            const result = await fn();
+            signal?.throwIfAborted();
+            return result;
+          } finally {
+            agentTransactionDepth.current--;
+            transaction = undefined;
+          }
+        }).promise;
+      },
+    };
+  };
+
+  const selectAgent = (id: string) => {
+    agentRegistry.setActiveId(id);
+    setActiveAgentId(id);
+  };
+
+  const updateAgentSettings = (id: string, settings: AgentSettings) => {
+    setAgentSettingsMap((previous) => ({ ...previous, [id]: { ...previous[id], ...settings } }));
+  };
+
+  const clearAgentEvents = () => setAgentEvents([]);
+
+  const cancelAgent = () => {
+    if (!agentAbortRef.current) return;
+    setAgentStatus({ busy: true, message: '취소 중…', error: null });
+    agentAbortRef.current.abort();
+  };
+
+  const runAgent = async () => {
+    if (agentAbortRef.current || activeAbortRef.current || maskEngineRef.current.isStroking) return;
+    const adapter = agentRegistry.get(activeAgentId);
+    const instruction = agentInstruction.trim();
+    if (!adapter || !instruction) return;
+    const settings = agentSettingsMap[adapter.id] ?? {};
+    const abortController = new AbortController();
+    agentAbortRef.current = abortController;
+    setAgentStatus({ busy: true, message: `${adapter.name} 실행 중…`, error: null });
+    const onEvent = (event: CanvasAgentEvent) => setAgentEvents((previous) => [...previous, event]);
+    try {
+      const validationError = adapter.validateSettings(settings);
+      if (validationError) throw new Error(validationError);
+      const result = await adapter.run({
+        instruction,
+        settings,
+        host: createStudioAgentHost(abortController.signal),
+        signal: abortController.signal,
+        onEvent,
+      });
+      if (!abortController.signal.aborted) {
+        setAgentStatus({ busy: false, message: result.ok ? result.summary : '', error: result.ok ? null : result.summary });
+      }
+    } catch (error) {
+      if (!abortController.signal.aborted) {
+        const message = error instanceof Error ? error.message : String(error);
+        onEvent({ type: 'error', message, timestamp: Date.now() });
+        setAgentStatus({ busy: false, message: '', error: message });
+      }
+    } finally {
+      agentAbortRef.current = null;
+      if (abortController.signal.aborted) {
+        setAgentStatus({ busy: false, message: '작업이 취소되었습니다.', error: null });
+      }
+    }
+  };
+
+  const exportFinalImage = useCallback(
+    async (mimeType: 'image/png' | 'image/webp' = 'image/png') => {
+      const currentDoc = docStore.getSnapshot();
+      const compLayers = buildCompositorLayers(currentDoc, false);
+      return exportCompositeBlob(compLayers, {
+        width: currentDoc.width,
+        height: currentDoc.height,
+        backgroundColor: currentDoc.backgroundColor,
+        crop: cropState,
+        mimeType,
+        quality: 0.92,
+        preferOffscreen: false,
+      });
+    },
+    [docStore, buildCompositorLayers, cropState],
+  );
+
+  const exportInpaintPair = useCallback(async () => {
+    const currentDoc = docStore.getSnapshot();
+    const compLayers = buildCompositorLayers(currentDoc, false);
+    return buildInpaintBundle(compLayers, {
+      width: currentDoc.width,
+      height: currentDoc.height,
+      mask: maskEngineRef.current.getAlphaMask().data,
+      maskIsBinary: false,
+      maskThreshold: 64,
+      backgroundColor: currentDoc.backgroundColor,
+      outpaintPadding: mode === 'outpaint' ? outpaintPadding : undefined,
+      preferOffscreen: false,
+    });
+  }, [docStore, buildCompositorLayers, mode, outpaintPadding]);
+
+  return {
+    version,
+    core,
+    doc,
+    activeTool,
+    setTool,
+    viewport,
+    viewportState,
+    cropper,
+    cropState,
+    maskEngineRef,
+    contourPathRef,
+    imageCacheRef,
+    textControllerRef,
+    registry,
+    activeProviderId,
+    selectProvider,
+    providerSettingsMap,
+    updateProviderSettings,
+    primaryColor,
+    setPrimaryColor,
+    brushSettings,
+    setBrushSettings,
+    wandOptions,
+    setWandOptions,
+    maskVisible,
+    setMaskVisible,
+    prompt,
+    setPrompt,
+    mode,
+    setMode,
+    outpaintPadding,
+    setOutpaintPadding,
+    status,
+    agentRegistry,
+    activeAgentId,
+    agentSettingsMap,
+    agentInstruction,
+    agentEvents,
+    agentStatus,
+    selectAgent,
+    updateAgentSettings,
+    setAgentInstruction,
+    runAgent,
+    cancelAgent,
+    clearAgentEvents,
+    canUndo: !agentStatus.busy && core.history.getSnapshot().canUndo,
+    canRedo: !agentStatus.busy && core.history.getSnapshot().canRedo,
+    undo: () => void core.history.undo(),
+    redo: () => void core.history.redo(),
+    loadImageFile,
+    runMagicWand,
+    applyMaskMorphology,
+    startBrushStroke,
+    moveBrushStroke,
+    endBrushStroke,
+    addTextLayer,
+    updateTextSnapshot,
+    toggleLayerVisibility,
+    changeLayerOpacity,
+    deleteLayer,
+    moveLayer,
+    runInpaint: (overrides?: InpaintOverrides) => runInpaint(overrides),
+    cancelInpaint,
+    exportFinalImage,
+    exportInpaintPair,
+    bump,
+  };
+}

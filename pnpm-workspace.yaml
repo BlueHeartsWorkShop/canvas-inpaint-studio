@@ -1,0 +1,7 @@
+allowBuilds:
+  esbuild: true
+minimumReleaseAgeExclude:
+  - "@blueheartsworkshop/canvas-magic-wand@0.3.0"
+  - canvas-viewport-cropper@0.3.0
+overrides:
+  "@blueheartsworkshop/editable-text-core": "file:../konva-editable-text/packages/core"
