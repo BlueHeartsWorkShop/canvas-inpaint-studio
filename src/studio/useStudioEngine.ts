@@ -823,6 +823,11 @@ export function useStudioEngine() {
       abortController.signal.throwIfAborted();
       imageCacheRef.current.set(resultDataUrl, resultImg);
 
+      const offsetX = requestMode === 'outpaint' ? -padding.left : 0;
+      const offsetY = requestMode === 'outpaint' ? -padding.top : 0;
+      const layerWidth = requestMode === 'outpaint' ? bundle.width : currentDoc.width;
+      const layerHeight = requestMode === 'outpaint' ? bundle.height : currentDoc.height;
+
       const newLayer: CanvasLayer = {
         id: `ai-${Date.now()}-${++nextLayerNumber.current}`,
         kind: 'image',
@@ -831,11 +836,11 @@ export function useStudioEngine() {
         locked: false,
         opacity: 1,
         blendMode: 'source-over',
-        x: 0,
-        y: 0,
+        x: offsetX,
+        y: offsetY,
         rotation: 0,
-        width: currentDoc.width,
-        height: currentDoc.height,
+        width: layerWidth,
+        height: layerHeight,
         src: resultDataUrl,
       };
 

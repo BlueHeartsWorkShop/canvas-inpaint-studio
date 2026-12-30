@@ -105,12 +105,13 @@ export function StudioCanvas({ engine }: StudioCanvasProps) {
         ctx.restore();
       } else if (layer.kind === 'text') {
         ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.globalAlpha = layer.opacity;
         ctx.globalCompositeOperation = layer.blendMode;
         renderEditableText(ctx, layer.textData, {
           selected: selectedTextId === layer.id && (engine.activeTool === 'select' || engine.activeTool === 'text'),
           editing: false,
-          viewport: { x: 0, y: 0, zoom: vp.zoom },
+          viewport: vp,
           selectionColor: '#38bdf8',
         });
         ctx.restore();
