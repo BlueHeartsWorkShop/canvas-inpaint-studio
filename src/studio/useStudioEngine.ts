@@ -18,12 +18,16 @@ import {
 } from '@blueheartsworkshop/canvas-editable-text';
 import {
   addLayer,
+  type BlendMode,
   type CanvasDocument,
   type CanvasLayer,
   createDocument,
+  duplicateLayer,
   LayerDocumentStore,
   removeLayer,
   reorderLayer,
+  setLayerBlendMode,
+  setLayerLocked,
   setLayerOpacity,
   setLayerVisibility,
   type TextLayer,
@@ -262,6 +266,12 @@ export function useStudioEngine() {
     combineOp: 'replace',
   });
   const [maskVisible, setMaskVisible] = useState(true);
+  const [selectedLayerId, setSelectedLayerId] = useState<string | null>('text-title');
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareSplit, setCompareSplit] = useState(0.5);
+  const [peekOriginal, setPeekOriginal] = useState(false);
+  const [fitTrigger, setFitTrigger] = useState(0);
+  const requestFitViewport = useCallback(() => setFitTrigger((v) => v + 1), []);
   const [clipToMask, setClipToMaskState] = useState(() => {
     if (typeof window === 'undefined') return true;
     const saved = readJsonStorage(window.localStorage, STORAGE_KEY);
@@ -458,6 +468,11 @@ export function useStudioEngine() {
     };
   }, [docStore, bump]);
 
+  const runInpaintRef = useRef<(() => void) | null>(null);
+  const deleteLayerRef = useRef<((id: string) => void) | null>(null);
+  const selectedLayerIdRef = useRef<string | null>(selectedLayerId);
+  selectedLayerIdRef.current = selectedLayerId;
+
   // Subscribe to core stores & bind keyboard shortcuts
   useEffect(() => {
     const unsubDoc = docStore.subscribe(bump);
@@ -471,9 +486,18 @@ export function useStudioEngine() {
     });
     const unbindShortcuts = core.toolset.bindShortcuts(window);
 
+    const isEditableTarget = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      return Boolean(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable));
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        runInpaintRef.current?.();
+        return;
+      }
+      if (isEditableTarget(e.target)) {
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
@@ -481,9 +505,51 @@ export function useStudioEngine() {
         if (agentAbortRef.current) return;
         if (e.shiftKey) void core.history.redo();
         else void core.history.undo();
+        return;
+      }
+      if (e.key === '[') {
+        e.preventDefault();
+        setBrushSettings((prev) => ({ ...prev, radius: Math.max(2, prev.radius - 4) }));
+        return;
+      }
+      if (e.key === ']') {
+        e.preventDefault();
+        setBrushSettings((prev) => ({ ...prev, radius: Math.min(120, prev.radius + 4) }));
+        return;
+      }
+      if (e.key === '0' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setFitTrigger((v) => v + 1);
+        return;
+      }
+      if (e.key === '1' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        viewport.zoomAt({ x: viewport.getState().x, y: viewport.getState().y }, 1);
+        return;
+      }
+      if (e.key === '\\') {
+        setPeekOriginal(true);
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !e.metaKey && !e.ctrlKey) {
+        const id = selectedLayerIdRef.current;
+        if (!id) return;
+        const layer = docStore.getSnapshot().layers.find((l) => l.id === id);
+        if (layer && layer.kind === 'text' && !layer.locked) {
+          e.preventDefault();
+          deleteLayerRef.current?.(id);
+        }
       }
     };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === '\\') {
+        setPeekOriginal(false);
+      }
+    };
+    const onBlur = () => setPeekOriginal(false);
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
 
     return () => {
       agentAbortRef.current?.abort();
@@ -496,6 +562,8 @@ export function useStudioEngine() {
       unsubReg();
       unbindShortcuts();
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
       textControllerRef.current?.destroy();
       textControllerRef.current = null;
     };
@@ -824,7 +892,9 @@ export function useStudioEngine() {
         rotation: 0,
       },
     };
-    return commitDocumentChange('텍스트 추가', (d) => addLayer(d, newLayer), tx);
+    const res = commitDocumentChange('텍스트 추가', (d) => addLayer(d, newLayer), tx);
+    setSelectedLayerId(id);
+    return res;
   }, [primaryColor, commitDocumentChange]);
 
   const addTextLayer = useCallback(() => {
@@ -849,6 +919,23 @@ export function useStudioEngine() {
     [docStore, bump],
   );
 
+  const updateTextStyle = useCallback(
+    (
+      layerId: string,
+      patch: Partial<Pick<EditableTextSnapshot, 'fontSize' | 'fontStyle' | 'align' | 'fill'>>,
+    ) => {
+      if (agentAbortRef.current) return;
+      commitDocumentChange('텍스트 스타일', (d) => {
+        const layer = d.layers.find((l): l is TextLayer => l.id === layerId && l.kind === 'text');
+        if (!layer || layer.locked) return d;
+        return updateLayer<TextLayer>(d, layerId, {
+          textData: { ...layer.textData, ...patch },
+        });
+      });
+    },
+    [commitDocumentChange],
+  );
+
   const toggleLayerVisibility = useCallback(
     (id: string, visible: boolean) => {
       commitDocumentChange('레이어 가시성', (d) => setLayerVisibility(d, id, visible));
@@ -865,12 +952,37 @@ export function useStudioEngine() {
     [docStore, bump],
   );
 
-  const deleteLayer = useCallback(
-    (id: string) => {
-      commitDocumentChange('레이어 삭제', (d) => removeLayer(d, id));
+  const changeLayerBlendMode = useCallback(
+    (id: string, blendMode: BlendMode) => {
+      commitDocumentChange('블렌드 모드 변경', (d) => setLayerBlendMode(d, id, blendMode));
     },
     [commitDocumentChange],
   );
+
+  const toggleLayerLock = useCallback(
+    (id: string, locked: boolean) => {
+      commitDocumentChange('레이어 잠금', (d) => setLayerLocked(d, id, locked));
+    },
+    [commitDocumentChange],
+  );
+
+  const duplicateLayerById = useCallback(
+    (id: string) => {
+      const nextId = `${id}-copy-${++nextLayerNumber.current}`;
+      commitDocumentChange('레이어 복제', (d) => duplicateLayer(d, id, nextId));
+      setSelectedLayerId(nextId);
+    },
+    [commitDocumentChange],
+  );
+
+  const deleteLayer = useCallback(
+    (id: string) => {
+      commitDocumentChange('레이어 삭제', (d) => removeLayer(d, id));
+      setSelectedLayerId((prev) => (prev === id ? null : prev));
+    },
+    [commitDocumentChange],
+  );
+  deleteLayerRef.current = deleteLayer;
 
   const moveLayer = useCallback(
     (id: string, toIndex: number) => {
@@ -1030,6 +1142,7 @@ export function useStudioEngine() {
       };
 
       await commitDocumentChange('AI 인페인팅 적용', (d) => addLayer(d, newLayer), tx);
+      setSelectedLayerId(newLayer.id);
       const message = response.revisedPrompt ? `완료: ${response.revisedPrompt}` : 'AI 인페인팅 완료';
       setStatus({ busy: false, message, error: null });
       return { ok: true, layerId: newLayer.id, revisedPrompt: response.revisedPrompt, message };
@@ -1317,6 +1430,11 @@ export function useStudioEngine() {
     });
   }, [docStore, buildCompositorLayers, mode, outpaintPadding]);
 
+  const hasAiLayer = doc.layers.some((l) => l.id.startsWith('ai-') && l.visible);
+  runInpaintRef.current = () => {
+    void runInpaint();
+  };
+
   return {
     version,
     core,
@@ -1344,6 +1462,17 @@ export function useStudioEngine() {
     setWandOptions,
     maskVisible,
     setMaskVisible,
+    selectedLayerId,
+    setSelectedLayerId,
+    compareMode,
+    setCompareMode,
+    compareSplit,
+    setCompareSplit,
+    peekOriginal,
+    setPeekOriginal,
+    hasAiLayer,
+    fitTrigger,
+    requestFitViewport,
     clipToMask,
     setClipToMask,
     maskFeatherPx,
@@ -1379,8 +1508,12 @@ export function useStudioEngine() {
     endBrushStroke,
     addTextLayer,
     updateTextSnapshot,
+    updateTextStyle,
     toggleLayerVisibility,
     changeLayerOpacity,
+    changeLayerBlendMode,
+    toggleLayerLock,
+    duplicateLayerById,
     deleteLayer,
     moveLayer,
     runInpaint: (overrides?: InpaintOverrides) => runInpaint(overrides),

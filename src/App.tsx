@@ -1,6 +1,6 @@
 import { defaultModalStore, ModalProvider, ModalRoot } from '@blueheartsworkshop/react-promise-modal';
 import { InspectorPanel } from './components/InspectorPanel';
-import { openExportModal, openProviderSettingsModal } from './components/modals';
+import { openExportModal, openProviderSettingsModal, openShortcutsModal, openStackModal } from './components/modals';
 import { StudioCanvas } from './components/StudioCanvas';
 import { Toolbar } from './components/Toolbar';
 import { useStudioEngine } from './studio/useStudioEngine';
@@ -20,6 +20,9 @@ function StudioShell() {
 
   const handleOpenExport = () => {
     void openExportModal({
+      width: engine.doc.width,
+      height: engine.doc.height,
+      layerCount: engine.doc.layers.length,
       exportFinal: engine.exportFinalImage,
       exportPair: engine.exportInpaintPair,
     });
@@ -35,10 +38,39 @@ function StudioShell() {
         </div>
 
         <div className="header-actions">
-          <button type="button" className="btn-secondary" disabled={!engine.canUndo} onClick={engine.undo}>
+          <button
+            type="button"
+            className="btn-ghost-pill"
+            title="사용된 10개 오픈소스 패키지 보기"
+            onClick={() => void openStackModal()}
+          >
+            10 Packages
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            title="키보드 단축키 (?)"
+            aria-label="키보드 단축키"
+            onClick={() => void openShortcutsModal()}
+          >
+            ?
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            title="실행 취소 (Cmd/Ctrl+Z)"
+            disabled={!engine.canUndo}
+            onClick={engine.undo}
+          >
             ↶ Undo
           </button>
-          <button type="button" className="btn-secondary" disabled={!engine.canRedo} onClick={engine.redo}>
+          <button
+            type="button"
+            className="btn-secondary"
+            title="다시 실행 (Cmd/Ctrl+Shift+Z)"
+            disabled={!engine.canRedo}
+            onClick={engine.redo}
+          >
             ↷ Redo
           </button>
           <button type="button" className="btn-primary" onClick={handleOpenExport}>
@@ -54,7 +86,7 @@ function StudioShell() {
           onAddText={engine.addTextLayer}
           onUploadImage={(file) => void engine.loadImageFile(file)}
         />
-        <StudioCanvas engine={engine} />
+        <StudioCanvas engine={engine} onOpenShortcuts={() => void openShortcutsModal()} />
         <InspectorPanel engine={engine} onOpenProviderSettings={() => void handleOpenSettings()} />
       </main>
     </div>
