@@ -12,6 +12,7 @@ interface StudioCanvasProps {
 export function StudioCanvas({ engine }: StudioCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const maskPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragRef = useRef<
     | null
     | { kind: 'pan'; lastX: number; lastY: number }
@@ -105,8 +106,13 @@ export function StudioCanvas({ engine }: StudioCanvasProps) {
     ctx.fillStyle = engine.doc.backgroundColor;
     ctx.fillRect(0, 0, docW, docH);
 
-    // Render layers
+    // Render layers (defer mask overlay so it always appears above raster/AI/text layers)
+    let maskLayer: (typeof engine.doc.layers)[number] | null = null;
     for (const layer of engine.doc.layers) {
+      if (layer.kind === 'mask') {
+        maskLayer = layer;
+        continue;
+      }
       if (!layer.visible || layer.opacity <= 0) continue;
       if (layer.kind === 'image' || layer.kind === 'raster') {
         if (!layer.src) continue;
@@ -133,15 +139,27 @@ export function StudioCanvas({ engine }: StudioCanvasProps) {
           selectionColor: '#38bdf8',
         });
         ctx.restore();
-      } else if (layer.kind === 'mask' && engine.maskVisible) {
-        const maskCanvas = document.createElement('canvas');
-        maskCanvas.width = engine.maskEngineRef.current.width;
-        maskCanvas.height = engine.maskEngineRef.current.height;
-        const mctx = maskCanvas.getContext('2d');
-        if (mctx) {
-          engine.maskEngineRef.current.renderPreview(mctx, [251, 113, 133], layer.opacity);
-          ctx.drawImage(maskCanvas, 0, 0, docW, docH);
-        }
+      }
+    }
+
+    // Always draw mask preview overlay above image/AI/text layers when enabled
+    if (engine.maskVisible && (!maskLayer || (maskLayer.visible && maskLayer.opacity > 0))) {
+      const maskW = engine.maskEngineRef.current.width;
+      const maskH = engine.maskEngineRef.current.height;
+      let maskCanvas = maskPreviewCanvasRef.current;
+      if (!maskCanvas) {
+        maskCanvas = document.createElement('canvas');
+        maskPreviewCanvasRef.current = maskCanvas;
+      }
+      if (maskCanvas.width !== maskW || maskCanvas.height !== maskH) {
+        maskCanvas.width = maskW;
+        maskCanvas.height = maskH;
+      }
+      const mctx = maskCanvas.getContext('2d');
+      if (mctx) {
+        const maskOpacity = maskLayer ? maskLayer.opacity : 0.5;
+        engine.maskEngineRef.current.renderPreview(mctx, [251, 113, 133], maskOpacity);
+        ctx.drawImage(maskCanvas, 0, 0, docW, docH);
       }
     }
 

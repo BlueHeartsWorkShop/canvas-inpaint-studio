@@ -705,6 +705,7 @@ export function useStudioEngine() {
       };
       if (tx) await tx.execute(command);
       else await core.executeQueued(command).promise;
+      setMaskVisible(true);
       setStatus({ busy: false, message: `매직 완드 선택 완료 (허용오차 ${options.tolerance})`, error: null });
       return true;
     },
@@ -741,7 +742,9 @@ export function useStudioEngine() {
           bump();
         },
       };
-      return tx ? tx.execute(command) : core.history.execute(command);
+      const result = tx ? tx.execute(command) : core.history.execute(command);
+      if (op !== 'clear') setMaskVisible(true);
+      return result;
     },
     [core, refreshContours, bump],
   );
@@ -751,6 +754,7 @@ export function useStudioEngine() {
       if (agentAbortRef.current) return;
       const modeToUse: BrushMode = modeOverride ?? (activeTool === 'eraser' ? 'erase' : 'paint');
       maskEngineRef.current.beginStroke({ x: worldX, y: worldY, pressure }, { ...brushSettings, mode: modeToUse });
+      setMaskVisible(true);
       bump();
     },
     [activeTool, brushSettings, bump],
