@@ -50,6 +50,7 @@ import { EditorCore, type ToolDefinition, type TransactionContext } from 'editor
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { blobToDataURL, type InpaintProviderSettings } from '../ai/plugin';
 import { createDefaultPluginRegistry } from '../ai/providers';
+import { clipResultImageToMask, extractMaskAlphaFromBlob } from './mask-composite';
 import { createSampleArtworkDataUrl, loadImageElement } from './sample-artwork';
 
 export type StudioToolId = 'select' | 'pan' | 'crop' | 'magic-wand' | 'brush' | 'eraser' | 'text';
@@ -261,6 +262,31 @@ export function useStudioEngine() {
     combineOp: 'replace',
   });
   const [maskVisible, setMaskVisible] = useState(true);
+  const [clipToMask, setClipToMaskState] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    const saved = readJsonStorage(window.localStorage, STORAGE_KEY);
+    return typeof saved.clipToMask === 'boolean' ? saved.clipToMask : true;
+  });
+  const [maskFeatherPx, setMaskFeatherPxState] = useState(() => {
+    if (typeof window === 'undefined') return 6;
+    const saved = readJsonStorage(window.localStorage, STORAGE_KEY);
+    const v = saved.maskFeatherPx;
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      return Math.max(0, Math.min(32, Math.round(v)));
+    }
+    return 6;
+  });
+  const clipToMaskRef = useRef(clipToMask);
+  const maskFeatherPxRef = useRef(maskFeatherPx);
+  const setClipToMask = useCallback((next: boolean) => {
+    clipToMaskRef.current = next;
+    setClipToMaskState(next);
+  }, []);
+  const setMaskFeatherPx = useCallback((next: number) => {
+    const clamped = Number.isFinite(next) ? Math.max(0, Math.min(32, Math.round(next))) : 6;
+    maskFeatherPxRef.current = clamped;
+    setMaskFeatherPxState(clamped);
+  }, []);
   const [activeProviderId, setActiveProviderId] = useState<string>(() => {
     if (typeof window === 'undefined') return registry.getActiveId() ?? 'local-demo';
     const saved = readJsonStorage(window.localStorage, STORAGE_KEY);
@@ -309,8 +335,10 @@ export function useStudioEngine() {
       providerSettings: stripSecrets(registry.list(), providerSettingsMap),
       activeAgentId,
       agentSettings: stripSecrets(agentRegistry.list(), agentSettingsMap),
+      clipToMask,
+      maskFeatherPx,
     });
-  }, [registry, agentRegistry, activeProviderId, providerSettingsMap, activeAgentId, agentSettingsMap]);
+  }, [registry, agentRegistry, activeProviderId, providerSettingsMap, activeAgentId, agentSettingsMap, clipToMask, maskFeatherPx]);
   const [prompt, setPrompt] = useState('glowing aurora sky over the mountains');
   const [mode, setModeState] = useState<'inpaint' | 'outpaint'>('inpaint');
   const [outpaintPadding, setOutpaintPaddingState] = useState<OutpaintPaddingState>({
@@ -945,6 +973,42 @@ export function useStudioEngine() {
       const layerWidth = requestMode === 'outpaint' ? bundle.width : currentDoc.width;
       const layerHeight = requestMode === 'outpaint' ? bundle.height : currentDoc.height;
 
+      let finalSrc = resultDataUrl;
+      if (clipToMaskRef.current) {
+        let maskAlpha: Uint8Array | null;
+        let maskWidth: number;
+        let maskHeight: number;
+        if (requestMode === 'inpaint' && !cropTransform) {
+          const alphaMask = maskEngineRef.current.getAlphaMask();
+          maskAlpha = alphaMask.data;
+          maskWidth = alphaMask.width;
+          maskHeight = alphaMask.height;
+        } else {
+          maskAlpha = await extractMaskAlphaFromBlob(bundle.maskBlob, layerWidth, layerHeight);
+          maskWidth = layerWidth;
+          maskHeight = layerHeight;
+        }
+        if (maskAlpha) {
+          abortController.signal.throwIfAborted();
+          const clipped = await clipResultImageToMask({
+            resultImage: resultImg,
+            targetWidth: layerWidth,
+            targetHeight: layerHeight,
+            maskAlpha,
+            maskWidth,
+            maskHeight,
+            featherPx: maskFeatherPxRef.current,
+          });
+          abortController.signal.throwIfAborted();
+          if (clipped) {
+            const clippedImg = await loadImageElement(clipped);
+            abortController.signal.throwIfAborted();
+            finalSrc = clipped;
+            imageCacheRef.current.set(clipped, clippedImg);
+          }
+        }
+      }
+
       const newLayer: CanvasLayer = {
         id: `ai-${Date.now()}-${++nextLayerNumber.current}`,
         kind: 'image',
@@ -958,7 +1022,7 @@ export function useStudioEngine() {
         rotation: 0,
         width: layerWidth,
         height: layerHeight,
-        src: resultDataUrl,
+        src: finalSrc,
       };
 
       await commitDocumentChange('AI 인페인팅 적용', (d) => addLayer(d, newLayer), tx);
@@ -1276,6 +1340,10 @@ export function useStudioEngine() {
     setWandOptions,
     maskVisible,
     setMaskVisible,
+    clipToMask,
+    setClipToMask,
+    maskFeatherPx,
+    setMaskFeatherPx,
     prompt,
     setPrompt,
     mode,

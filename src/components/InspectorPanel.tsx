@@ -177,6 +177,32 @@ export function InspectorPanel({ engine, onOpenProviderSettings }: InspectorPane
             </button>
           </div>
 
+          <div className="stack-sm">
+            <label className="toggle-label">
+              <input
+                type="checkbox"
+                checked={engine.clipToMask}
+                disabled={engine.status.busy}
+                onChange={(e) => engine.setClipToMask(e.target.checked)}
+              />
+              마스크 영역만 합성 (원본 보존)
+            </label>
+            {engine.clipToMask && (
+              <label className="field">
+                <span>경계 페더: {engine.maskFeatherPx}px</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={32}
+                  step={1}
+                  value={engine.maskFeatherPx}
+                  disabled={engine.status.busy}
+                  onChange={(e) => engine.setMaskFeatherPx(Number(e.target.value))}
+                />
+              </label>
+            )}
+          </div>
+
           {engine.mode === 'outpaint' && (
             <div className="grid-2">
               {(['top', 'right', 'bottom', 'left'] as const).map((side) => (
