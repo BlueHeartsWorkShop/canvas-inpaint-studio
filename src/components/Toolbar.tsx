@@ -4,8 +4,6 @@ import type { StudioToolId } from '../studio/useStudioEngine';
 interface ToolbarProps {
   activeTool: StudioToolId;
   onSelectTool: (tool: StudioToolId) => void;
-  onAddText: () => void;
-  onUploadImage: (file: File) => void;
 }
 
 const SVG_PROPS = {
@@ -33,7 +31,7 @@ const TOOLS: Array<{ id: StudioToolId; icon: ReactNode; label: string; key: stri
   },
   {
     id: 'pan',
-    label: '팬 (Space)',
+    label: '화면 이동',
     key: 'H',
     icon: (
       <svg {...SVG_PROPS}>
@@ -46,7 +44,7 @@ const TOOLS: Array<{ id: StudioToolId; icon: ReactNode; label: string; key: stri
   },
   {
     id: 'crop',
-    label: '크롭',
+    label: '자르기',
     key: 'C',
     icon: (
       <svg {...SVG_PROPS}>
@@ -57,7 +55,7 @@ const TOOLS: Array<{ id: StudioToolId; icon: ReactNode; label: string; key: stri
   },
   {
     id: 'magic-wand',
-    label: '매직 완드',
+    label: '자동 선택',
     key: 'W',
     icon: (
       <svg {...SVG_PROPS}>
@@ -75,7 +73,7 @@ const TOOLS: Array<{ id: StudioToolId; icon: ReactNode; label: string; key: stri
   },
   {
     id: 'brush',
-    label: '브러시',
+    label: '칠하기',
     key: 'B',
     icon: (
       <svg {...SVG_PROPS}>
@@ -110,7 +108,7 @@ const TOOLS: Array<{ id: StudioToolId; icon: ReactNode; label: string; key: stri
   },
 ];
 
-export function Toolbar({ activeTool, onSelectTool, onAddText, onUploadImage }: ToolbarProps) {
+export function Toolbar({ activeTool, onSelectTool }: ToolbarProps) {
   return (
     <aside className="toolbar" aria-label="도구 모음">
       <div className="toolbar-group">
@@ -119,49 +117,15 @@ export function Toolbar({ activeTool, onSelectTool, onAddText, onUploadImage }: 
             key={tool.id}
             type="button"
             className={`tool-btn ${activeTool === tool.id ? 'active' : ''}`}
-            title={`${tool.label} (${tool.key})`}
+            title={`${tool.label} (${tool.key}${tool.id === 'pan' ? ' / Space' : ''})`}
             aria-label={`${tool.label} (${tool.key})`}
             aria-pressed={activeTool === tool.id}
             onClick={() => onSelectTool(tool.id)}
           >
             <span className="tool-icon">{tool.icon}</span>
-            <span className="tool-key">{tool.key}</span>
+            <span className="tool-name">{tool.label}</span>
           </button>
         ))}
-      </div>
-
-      <div className="toolbar-divider" />
-
-      <div className="toolbar-group">
-        <button type="button" className="tool-btn" title="텍스트 레이어 추가" aria-label="텍스트 레이어 추가" onClick={onAddText}>
-          <span className="tool-icon">
-            <svg {...SVG_PROPS}>
-              <path d="M5 5h10" />
-              <path d="M10 5v14" />
-              <path d="M17 11v6" />
-              <path d="M14 14h6" />
-            </svg>
-          </span>
-        </button>
-        <label className="tool-btn" title="이미지 파일 열기" aria-label="이미지 파일 열기">
-          <span className="tool-icon">
-            <svg {...SVG_PROPS}>
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="17 8 12 3 7 8" />
-              <line x1="12" y1="3" x2="12" y2="15" />
-            </svg>
-          </span>
-          <input
-            type="file"
-            accept="image/*"
-            hidden
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) onUploadImage(file);
-              e.target.value = '';
-            }}
-          />
-        </label>
       </div>
     </aside>
   );

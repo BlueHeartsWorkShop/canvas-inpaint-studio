@@ -1,6 +1,6 @@
-import type { BlendMode, TextLayer } from '@blueheartsworkshop/canvas-layer-model';
-import { ColorPicker } from '@blueheartsworkshop/color-picker-react';
+import type { BlendMode } from '@blueheartsworkshop/canvas-layer-model';
 import { useRef, useState } from 'react';
+import { describeConnection } from './ai-connection';
 import { AgentPanel } from './AgentPanel';
 import { computeLayerDropIndex, type LayerDropPosition } from '../studio/layer-dnd';
 import type { useStudioEngine } from '../studio/useStudioEngine';
@@ -8,41 +8,33 @@ import type { useStudioEngine } from '../studio/useStudioEngine';
 type StudioEngine = ReturnType<typeof useStudioEngine>;
 
 const AI_TABS = [
-  { id: 'slot', label: 'AI 슬롯' },
+  { id: 'slot', label: 'AI 편집' },
   { id: 'agent', label: 'AI 에이전트' },
 ] as const;
 
 const BLEND_MODES: Array<{ value: BlendMode; label: string }> = [
-  { value: 'source-over', label: 'Normal' },
-  { value: 'multiply', label: 'Multiply' },
-  { value: 'screen', label: 'Screen' },
-  { value: 'overlay', label: 'Overlay' },
-  { value: 'soft-light', label: 'Soft Light' },
-  { value: 'darken', label: 'Darken' },
-  { value: 'lighten', label: 'Lighten' },
-];
-
-const CROP_RATIOS: Array<{ label: string; value: number | null }> = [
-  { label: '자유', value: null },
-  { label: '1:1', value: 1 },
-  { label: '16:9', value: 16 / 9 },
-  { label: '9:16', value: 9 / 16 },
-  { label: '4:3', value: 4 / 3 },
+  { value: 'source-over', label: '보통' },
+  { value: 'multiply', label: '곱하기' },
+  { value: 'screen', label: '스크린' },
+  { value: 'overlay', label: '오버레이' },
+  { value: 'soft-light', label: '소프트 라이트' },
+  { value: 'darken', label: '어둡게' },
+  { value: 'lighten', label: '밝게' },
 ];
 
 function getLayerBadge(layer: { id: string; kind: string }): { label: string; cls: string } {
   if (layer.id.startsWith('ai-')) return { label: 'AI', cls: 'layer-badge--ai' };
-  if (layer.kind === 'mask') return { label: 'MASK', cls: 'layer-badge--mask' };
-  if (layer.kind === 'text') return { label: 'TXT', cls: 'layer-badge--txt' };
-  return { label: 'IMG', cls: 'layer-badge--img' };
+  if (layer.kind === 'mask') return { label: '마스크', cls: 'layer-badge--mask' };
+  if (layer.kind === 'text') return { label: '글자', cls: 'layer-badge--txt' };
+  return { label: '이미지', cls: 'layer-badge--img' };
 }
 
 interface InspectorPanelProps {
   engine: StudioEngine;
-  onOpenProviderSettings: () => void;
+  onConnectAI: () => void;
 }
 
-export function InspectorPanel({ engine, onOpenProviderSettings }: InspectorPanelProps) {
+export function InspectorPanel({ engine, onConnectAI }: InspectorPanelProps) {
   const [activeTab, setActiveTab] = useState<(typeof AI_TABS)[number]['id']>('slot');
   const [editingLayerId, setEditingLayerId] = useState<string | null>(null);
   const [editingLayerName, setEditingLayerName] = useState('');
@@ -52,10 +44,9 @@ export function InspectorPanel({ engine, onOpenProviderSettings }: InspectorPane
   const nameComposingRef = useRef(false);
   const nameCancelledRef = useRef(false);
   const LAYER_DND_MIME = 'application/x-studio-layer-id';
-  const providers = engine.registry.list();
-  const activePlugin = engine.registry.getActive();
   const selectedLayer = engine.doc.layers.find((l) => l.id === engine.selectedLayerId) ?? null;
-  const selectedTextLayer: TextLayer | null = selectedLayer?.kind === 'text' ? selectedLayer : null;
+  const selectedIndex = selectedLayer ? engine.doc.layers.indexOf(selectedLayer) : -1;
+  const connection = describeConnection(engine.activeProviderId, engine.providerSettingsMap[engine.activeProviderId] ?? {});
 
   const commitLayerRename = (layerId: string) => {
     nameComposingRef.current = false;
@@ -104,111 +95,13 @@ export function InspectorPanel({ engine, onOpenProviderSettings }: InspectorPane
 
       {activeTab === 'agent' ? <AgentPanel engine={engine} /> : (
         <section className="panel-section" role="tabpanel" id="ai-slot-panel" aria-labelledby="ai-slot-tab" inert={engine.agentStatus.busy}>
-          <div className="section-header">
-            <h3>AI 인페인팅 슬롯</h3>
-            <button type="button" className="btn-ghost-sm" onClick={onOpenProviderSettings}>
-              ⚙ 설정
+          <div className="ai-connection">
+            <span className={`ai-dot ${connection.tone}`} />
+            <span className="ai-connection-label">{connection.label}</span>
+            <button type="button" className="btn-secondary btn-xs" disabled={engine.status.busy} onClick={onConnectAI}>
+              {connection.action}
             </button>
           </div>
-
-          <label className="field">
-            <span>프로바이더</span>
-            <select value={engine.activeProviderId} onChange={(e) => engine.selectProvider(e.target.value)}>
-              {providers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {activePlugin && <p className="hint-text">{activePlugin.description}</p>}
-
-          {activePlugin && activePlugin.fields.length > 0 && (
-            <div className="stack-sm">
-              {activePlugin.fields.map((field) => {
-                const providerSettings = engine.providerSettingsMap[activePlugin.id] ?? {};
-                const value = providerSettings[field.key] ?? field.defaultValue ?? '';
-                if (field.type === 'select') {
-                  return (
-                    <label className="field" key={field.key}>
-                      <span>{field.label}</span>
-                      <select
-                        value={String(value)}
-                        disabled={engine.status.busy}
-                        required={field.required}
-                        onChange={(e) =>
-                          engine.updateProviderSettings(activePlugin.id, {
-                            [field.key]: e.target.value,
-                          })
-                        }
-                      >
-                        {field.options?.map(({ value: optValue, label }) => (
-                          <option key={optValue} value={optValue}>
-                            {label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  );
-                }
-                return (
-                  <label className="field" key={field.key}>
-                    <span>{field.label}</span>
-                    <input
-                      type={field.type}
-                      value={value}
-                      placeholder={field.placeholder}
-                      disabled={engine.status.busy}
-                      required={field.required}
-                      autoComplete={field.type === 'password' ? 'off' : undefined}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        engine.updateProviderSettings(activePlugin.id, {
-                          [field.key]:
-                            field.type === 'number'
-                              ? v === ''
-                                ? undefined
-                                : e.target.valueAsNumber
-                              : v,
-                        });
-                      }}
-                    />
-                  </label>
-                );
-              })}
-            </div>
-          )}
-
-          {activePlugin?.id === 'custom-http' && (
-            <div className="row-actions">
-              <button
-                type="button"
-                className="btn-ghost-sm"
-                disabled={engine.status.busy}
-                onClick={() =>
-                  engine.updateProviderSettings('custom-http', {
-                    endpoint: 'http://127.0.0.1:5179/api/local-inpaint',
-                    format: 'multipart',
-                  })
-                }
-              >
-                로컬 프록시 (:5179)
-              </button>
-              <button
-                type="button"
-                className="btn-ghost-sm"
-                disabled={engine.status.busy}
-                onClick={() =>
-                  engine.updateProviderSettings('custom-http', {
-                    endpoint: 'http://127.0.0.1:8080/inpaint',
-                    format: 'multipart',
-                  })
-                }
-              >
-                로컬 서버 (:8080)
-              </button>
-            </div>
-          )}
 
           <div className="segmented">
             <button
@@ -216,48 +109,22 @@ export function InspectorPanel({ engine, onOpenProviderSettings }: InspectorPane
               className={engine.mode === 'inpaint' ? 'active' : ''}
               onClick={() => engine.setMode('inpaint')}
             >
-              Inpaint
+              영역 바꾸기
             </button>
             <button
               type="button"
               className={engine.mode === 'outpaint' ? 'active' : ''}
               onClick={() => engine.setMode('outpaint')}
             >
-              Outpaint
+              바깥 넓히기
             </button>
-          </div>
-
-          <div className="stack-sm">
-            <label className="toggle-label">
-              <input
-                type="checkbox"
-                checked={engine.clipToMask}
-                disabled={engine.status.busy}
-                onChange={(e) => engine.setClipToMask(e.target.checked)}
-              />
-              마스크 영역만 합성 (원본 보존)
-            </label>
-            {engine.clipToMask && (
-              <label className="field">
-                <span>경계 페더: {engine.maskFeatherPx}px</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={32}
-                  step={1}
-                  value={engine.maskFeatherPx}
-                  disabled={engine.status.busy}
-                  onChange={(e) => engine.setMaskFeatherPx(Number(e.target.value))}
-                />
-              </label>
-            )}
           </div>
 
           {engine.mode === 'outpaint' && (
             <div className="grid-2">
               {(['top', 'right', 'bottom', 'left'] as const).map((side) => (
                 <label key={side} className="field-inline">
-                  <span>{side}</span>
+                  <span>{{ top: '위', right: '오른쪽', bottom: '아래', left: '왼쪽' }[side]}</span>
                   <input
                     type="number"
                     min={0}
@@ -277,257 +144,107 @@ export function InspectorPanel({ engine, onOpenProviderSettings }: InspectorPane
           )}
 
           <label className="field">
-            <span>프롬프트</span>
+            <span>{engine.mode === 'outpaint' ? '넓힌 곳에 무엇을 그릴까요?' : '칠한 곳을 무엇으로 바꿀까요?'}</span>
             <textarea
               rows={2}
               value={engine.prompt}
               onChange={(e) => engine.setPrompt(e.target.value)}
-              placeholder="마스크 영역에 생성할 내용을 입력하세요"
+              placeholder="예: 산 위로 빛나는 오로라 하늘"
             />
           </label>
 
           <div className="row-actions">
             {engine.status.busy ? (
               <button type="button" className="btn-danger full" onClick={engine.cancelInpaint}>
-                실행 취소
+                중지
               </button>
             ) : (
               <button type="button" className="btn-primary full" onClick={() => void engine.runInpaint()}>
-                AI 실행
+                {engine.mode === 'outpaint' ? 'AI로 넓히기' : 'AI로 채우기'}
               </button>
             )}
           </div>
           {engine.status.error && <p className="status-error">{engine.status.error}</p>}
           {!engine.status.error && engine.status.message && <p className="status-ok">{engine.status.message}</p>}
-        </section>
-      )}
 
-      {/* Active Tool Options */}
-      <section className="panel-section">
-        <div className="section-header">
-          <h3>도구 설정</h3>
-          <label className="toggle-label">
-            <input
-              type="checkbox"
-              checked={engine.maskVisible}
-              onChange={(e) => engine.setMaskVisible(e.target.checked)}
-            />
-            마스크 표시
-          </label>
-        </div>
-
-        {(engine.activeTool === 'brush' || engine.activeTool === 'eraser') && (
+          <details className="advanced">
+            <summary>고급 설정</summary>
           <div className="stack-sm">
-            <label className="field">
-              <span>크기: {engine.brushSettings.radius}px</span>
-              <input
-                type="range"
-                min={2}
-                max={120}
-                value={engine.brushSettings.radius}
-                onChange={(e) =>
-                  engine.setBrushSettings((prev) => ({ ...prev, radius: Number(e.target.value) }))
-                }
-              />
-            </label>
-            <label className="field">
-              <span>경도: {Math.round(engine.brushSettings.hardness * 100)}%</span>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={Math.round(engine.brushSettings.hardness * 100)}
-                onChange={(e) =>
-                  engine.setBrushSettings((prev) => ({ ...prev, hardness: Number(e.target.value) / 100 }))
-                }
-              />
-            </label>
-            <label className="field">
-              <span>불투명도: {Math.round(engine.brushSettings.opacity * 100)}%</span>
-              <input
-                type="range"
-                min={5}
-                max={100}
-                value={Math.round(engine.brushSettings.opacity * 100)}
-                onChange={(e) =>
-                  engine.setBrushSettings((prev) => ({ ...prev, opacity: Number(e.target.value) / 100 }))
-                }
-              />
-            </label>
-          </div>
-        )}
-
-        {engine.activeTool === 'magic-wand' && (
-          <div className="stack-sm">
-            <label className="field">
-              <span>허용 오차: {engine.wandOptions.tolerance}</span>
-              <input
-                type="range"
-                min={1}
-                max={150}
-                value={engine.wandOptions.tolerance}
-                onChange={(e) =>
-                  engine.setWandOptions((prev) => ({ ...prev, tolerance: Number(e.target.value) }))
-                }
-              />
-            </label>
-            <div className="segmented segmented-3">
-              {([
-                { id: 'replace', label: '교체' },
-                { id: 'add', label: '추가' },
-                { id: 'subtract', label: '빼기' },
-              ] as const).map((op) => (
-                <button
-                  key={op.id}
-                  type="button"
-                  className={engine.wandOptions.combineOp === op.id ? 'active' : ''}
-                  onClick={() => engine.setWandOptions((prev) => ({ ...prev, combineOp: op.id }))}
-                >
-                  {op.label}
-                </button>
-              ))}
-            </div>
             <label className="toggle-label">
               <input
                 type="checkbox"
-                checked={engine.wandOptions.contiguous}
-                onChange={(e) =>
-                  engine.setWandOptions((prev) => ({ ...prev, contiguous: e.target.checked }))
-                }
+                checked={engine.clipToMask}
+                disabled={engine.status.busy}
+                onChange={(e) => engine.setClipToMask(e.target.checked)}
               />
-              연결된 영역만 선택
+              칠한 영역만 바꾸기
             </label>
+            {engine.clipToMask && (
+              <label className="field">
+                <span>경계 부드럽게: {engine.maskFeatherPx}px</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={32}
+                  step={1}
+                  value={engine.maskFeatherPx}
+                  disabled={engine.status.busy}
+                  onChange={(e) => engine.setMaskFeatherPx(Number(e.target.value))}
+                />
+              </label>
+            )}
           </div>
-        )}
 
-        {engine.activeTool === 'crop' && (
-          <div className="stack-sm">
-            <div className="row-actions">
-              {CROP_RATIOS.map((ratio) => {
-                const isActive =
-                  ratio.value === null
-                    ? engine.cropState.aspectRatio === null
-                    : engine.cropState.aspectRatio !== null &&
-                      Math.abs(engine.cropState.aspectRatio - ratio.value) < 0.01;
-                return (
-                  <button
-                    key={ratio.label}
-                    type="button"
-                    className={`btn-secondary btn-xs ${isActive ? 'active' : ''}`}
-                    disabled={engine.agentStatus.busy}
-                    onClick={() => engine.cropper.setAspectRatio(ratio.value)}
-                  >
-                    {ratio.label}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="row-actions">
-              <button type="button" className="btn-secondary" disabled={engine.agentStatus.busy} onClick={() => engine.cropper.setRotation(engine.cropState.rotation - 90)}>
-                ↺ -90°
-              </button>
-              <button type="button" className="btn-secondary" disabled={engine.agentStatus.busy} onClick={() => engine.cropper.setRotation(engine.cropState.rotation + 90)}>
-                ↻ +90°
-              </button>
-              <button type="button" className="btn-secondary" disabled={engine.agentStatus.busy} onClick={() => engine.cropper.toggleFlipX()}>
-                좌우 반전
-              </button>
-              <button type="button" className="btn-secondary" disabled={engine.agentStatus.busy} onClick={() => engine.cropper.toggleFlipY()}>
-                상하 반전
-              </button>
-              <button type="button" className="btn-secondary" disabled={engine.agentStatus.busy} onClick={() => engine.cropper.reset()}>
-                초기화
-              </button>
-            </div>
-          </div>
-        )}
+          </details>
 
-        <div className="row-actions">
-          <button type="button" className="btn-secondary" onClick={() => engine.applyMaskMorphology('dilate')}>
-            팽창
-          </button>
-          <button type="button" className="btn-secondary" onClick={() => engine.applyMaskMorphology('erode')}>
-            침식
-          </button>
-          <button type="button" className="btn-secondary" onClick={() => engine.applyMaskMorphology('invert')}>
-            반전
-          </button>
-          <button type="button" className="btn-secondary" onClick={() => engine.applyMaskMorphology('clear')}>
-            비우기
-          </button>
-        </div>
-      </section>
-
-      {/* Text Style & Color Picker (from @blueheartsworkshop/color-picker-react) */}
-      <section className="panel-section">
-        <h3>텍스트 스타일 & 색상</h3>
-        {selectedTextLayer && (
-          <div className="stack-sm">
-            <label className="field">
-              <span>글자 크기: {selectedTextLayer.textData.fontSize}px</span>
-              <input
-                type="range"
-                min={12}
-                max={96}
-                value={selectedTextLayer.textData.fontSize}
-                disabled={selectedTextLayer.locked}
-                onChange={(e) =>
-                  engine.updateTextStyle(selectedTextLayer.id, { fontSize: Number(e.target.value) })
-                }
-              />
-            </label>
-            <div className="row-actions">
-              <button
-                type="button"
-                className={`btn-secondary btn-xs ${selectedTextLayer.textData.fontStyle.includes('bold') ? 'active' : ''}`}
-                disabled={selectedTextLayer.locked}
-                onClick={() =>
-                  engine.updateTextStyle(selectedTextLayer.id, {
-                    fontStyle: selectedTextLayer.textData.fontStyle.includes('bold') ? 'normal' : 'bold',
-                  })
-                }
-              >
-                B 굵게
-              </button>
-              {(['left', 'center', 'right'] as const).map((align) => (
-                <button
-                  key={align}
-                  type="button"
-                  className={`btn-secondary btn-xs ${selectedTextLayer.textData.align === align ? 'active' : ''}`}
-                  disabled={selectedTextLayer.locked}
-                  onClick={() => engine.updateTextStyle(selectedTextLayer.id, { align })}
-                >
-                  {align === 'left' ? '좌' : align === 'center' ? '중' : '우'}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        <div className="color-picker-host">
-          <ColorPicker
-            value={engine.primaryColor}
-            onChange={(color) => {
-              engine.setPrimaryColor(color);
-              if (selectedTextLayer && !selectedTextLayer.locked) {
-                engine.updateTextStyle(selectedTextLayer.id, { fill: color });
-              }
-            }}
-            enableAlpha={false}
-          />
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* Layers */}
       <section className="panel-section">
         <div className="section-header">
           <h3>레이어 ({engine.doc.layers.length})</h3>
-          <button type="button" className="btn-ghost-sm" onClick={engine.addTextLayer}>
+          <button type="button" className="btn-ghost-sm" onClick={() => engine.addTextLayer()}>
             + 텍스트
           </button>
         </div>
 
         {selectedLayer && (
           <div className="layer-props">
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn-secondary btn-xs"
+                disabled={engine.agentStatus.busy || selectedLayer.kind === 'mask'}
+                onClick={() => engine.duplicateLayerById(selectedLayer.id)}
+              >
+                복제
+              </button>
+              <button
+                type="button"
+                className="btn-secondary btn-xs"
+                disabled={engine.agentStatus.busy || selectedIndex >= engine.doc.layers.length - 1}
+                onClick={() => engine.moveLayer(selectedLayer.id, selectedIndex + 1)}
+              >
+                위로
+              </button>
+              <button
+                type="button"
+                className="btn-secondary btn-xs"
+                disabled={engine.agentStatus.busy || selectedIndex <= 0}
+                onClick={() => engine.moveLayer(selectedLayer.id, selectedIndex - 1)}
+              >
+                아래로
+              </button>
+              <button
+                type="button"
+                className="btn-secondary btn-xs"
+                disabled={engine.agentStatus.busy || selectedLayer.kind === 'mask' || selectedLayer.locked}
+                onClick={() => engine.deleteLayer(selectedLayer.id)}
+              >
+                삭제
+              </button>
+            </div>
             <label className="field">
               <span>불투명도: {Math.round(selectedLayer.opacity * 100)}%</span>
               <input
@@ -704,42 +421,6 @@ export function InspectorPanel({ engine, onOpenProviderSettings }: InspectorPane
                     onClick={() => engine.toggleLayerLock(layer.id, !layer.locked)}
                   >
                     {layer.locked ? '🔒' : '🔓'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-icon"
-                    title="복제"
-                    disabled={engine.agentStatus.busy}
-                    onClick={() => engine.duplicateLayerById(layer.id)}
-                  >
-                    ⧉
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-icon"
-                    title="위로"
-                    disabled={engine.agentStatus.busy || actualIndex >= engine.doc.layers.length - 1}
-                    onClick={() => engine.moveLayer(layer.id, actualIndex + 1)}
-                  >
-                    ↑
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-icon"
-                    title="아래로"
-                    disabled={engine.agentStatus.busy || actualIndex <= 0}
-                    onClick={() => engine.moveLayer(layer.id, actualIndex - 1)}
-                  >
-                    ↓
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-icon"
-                    title="삭제"
-                    disabled={engine.agentStatus.busy || layer.locked}
-                    onClick={() => engine.deleteLayer(layer.id)}
-                  >
-                    ×
                   </button>
                 </div>
               </div>

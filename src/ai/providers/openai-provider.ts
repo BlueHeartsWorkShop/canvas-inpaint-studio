@@ -1,4 +1,36 @@
-import { base64ToBlob, type InpaintProviderPlugin } from '../plugin';
+import { errorFromResponse, fetchOrExplain } from '../errors';
+import { fitOpenAISize, resizePng } from '../image-size';
+import {
+  base64ToBlob,
+  type ConnectionResult,
+  type InpaintProviderPlugin,
+  type InpaintProviderSettings,
+} from '../plugin';
+
+const OPENAI_URL = 'https://api.openai.com/v1';
+export const OPENAI_MODELS = [
+  { label: '빠름 (gpt-image-2.6-flare)', value: 'gpt-image-2.6-flare' },
+  { label: '고품질 (gpt-image-2.6-sunburst)', value: 'gpt-image-2.6-sunburst' },
+];
+
+/** Older saved model names were shut down by OpenAI, so only listed ones are used. */
+const modelOf = (settings: InpaintProviderSettings) =>
+  OPENAI_MODELS.find((m) => m.value === settings.model)?.value ?? 'gpt-image-2.6-flare';
+
+/** Checks the key with a free model lookup. Billing is only verified on the first run. */
+export async function testOpenAIConnection(
+  settings: InpaintProviderSettings,
+  signal?: AbortSignal,
+): Promise<ConnectionResult> {
+  const res = await fetchOrExplain(`${OPENAI_URL}/models/${modelOf(settings)}`, {
+    headers: { Authorization: `Bearer ${String(settings.apiKey ?? '').trim()}` },
+    signal,
+  });
+  // Restricted keys may not read models but can still generate images.
+  if (res.status === 403) return { ok: true, message: '키를 확인했습니다. 권한은 첫 실행 때 확인됩니다.' };
+  if (!res.ok) throw await errorFromResponse(res, 'OpenAI');
+  return { ok: true, message: '키를 확인했습니다.' };
+}
 
 async function toOpenAIMaskBlob(maskBlob: Blob, width: number, height: number): Promise<Blob> {
   if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
@@ -38,32 +70,10 @@ async function toOpenAIMaskBlob(maskBlob: Blob, width: number, height: number): 
 export const openAIImagesProvider: InpaintProviderPlugin = {
   id: 'openai-images',
   name: 'OpenAI Images Edit',
-  description: 'OpenAI /v1/images/edits API로 실제 인페인팅/아웃페인팅을 호출합니다 (API 키는 브라우저 메모리/세션에만 유지).',
+  description: 'OpenAI 이미지 편집 API를 씁니다. 그림이 OpenAI로 전송되고 요금은 내 계정에 청구됩니다.',
   fields: [
-    {
-      key: 'apiKey',
-      label: 'API Key',
-      type: 'password',
-      placeholder: 'sk-...',
-      required: true,
-    },
-    {
-      key: 'model',
-      label: '모델',
-      type: 'select',
-      defaultValue: 'gpt-image-1',
-      options: [
-        { label: 'gpt-image-1', value: 'gpt-image-1' },
-        { label: 'dall-e-2', value: 'dall-e-2' },
-      ],
-    },
-    {
-      key: 'baseUrl',
-      label: 'Base URL (선택)',
-      type: 'url',
-      defaultValue: 'https://api.openai.com/v1',
-      placeholder: 'https://api.openai.com/v1',
-    },
+    { key: 'apiKey', label: 'API 키', type: 'password', placeholder: 'sk-...', required: true },
+    { key: 'model', label: '모델', type: 'select', defaultValue: 'gpt-image-2.6-flare', options: OPENAI_MODELS },
   ],
   validateSettings(settings) {
     const apiKey = String(settings.apiKey ?? '').trim();
@@ -72,20 +82,18 @@ export const openAIImagesProvider: InpaintProviderPlugin = {
   },
   async execute(request) {
     const apiKey = String(request.settings.apiKey ?? '').trim();
-    const model = String(request.settings.model ?? 'gpt-image-1');
-    const baseUrl = String(request.settings.baseUrl ?? 'https://api.openai.com/v1').replace(/\/+$/, '');
+    const model = modelOf(request.settings);
+    const size = fitOpenAISize(request.width, request.height);
 
     const form = new FormData();
     form.append('model', model);
     form.append('prompt', request.prompt);
-    form.append('image', request.imageBlob, 'image.png');
-    const openAIMaskBlob = await toOpenAIMaskBlob(request.maskBlob, request.width, request.height);
+    form.append('size', `${size.width}x${size.height}`);
+    form.append('image', await resizePng(request.imageBlob, size.width, size.height), 'image.png');
+    const openAIMaskBlob = await toOpenAIMaskBlob(request.maskBlob, size.width, size.height);
     form.append('mask', openAIMaskBlob, 'mask.png');
-    if (model === 'dall-e-2') {
-      form.append('response_format', 'b64_json');
-    }
 
-    const res = await fetch(`${baseUrl}/images/edits`, {
+    const res = await fetchOrExplain(`${OPENAI_URL}/images/edits`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -94,10 +102,7 @@ export const openAIImagesProvider: InpaintProviderPlugin = {
       signal: request.signal,
     });
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => res.statusText);
-      throw new Error(`OpenAI API 오류 (${res.status}): ${errText}`);
-    }
+    if (!res.ok) throw await errorFromResponse(res, 'OpenAI');
 
     const json = (await res.json()) as {
       data?: Array<{ b64_json?: string; url?: string; revised_prompt?: string }>;

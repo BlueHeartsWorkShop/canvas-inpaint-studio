@@ -84,7 +84,7 @@ export function AgentPanel({ engine }: { engine: ReturnType<typeof useStudioEngi
       </label>
 
       {busy ? (
-        <button type="button" className="btn-danger full" onClick={engine.cancelAgent}>실행 취소</button>
+        <button type="button" className="btn-danger full" onClick={engine.cancelAgent}>중지</button>
       ) : (
         <button
           type="button"

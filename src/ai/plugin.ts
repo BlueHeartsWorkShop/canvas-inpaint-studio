@@ -139,3 +139,8 @@ export async function base64ToBlob(base64: string, mimeType = 'image/png'): Prom
   }
   return new Blob([bytes], { type: mimeType });
 }
+
+export interface ConnectionResult {
+  ok: boolean;
+  message: string;
+}

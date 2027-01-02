@@ -4,19 +4,21 @@ import type { CropHandle } from 'canvas-viewport-cropper';
 import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
-  type WheelEvent as ReactWheelEvent,
   useCallback,
   useEffect,
   useRef,
   useState,
 } from 'react';
 import type { useStudioEngine } from '../studio/useStudioEngine';
+import { GuideBar } from './GuideBar';
 
 type StudioEngine = ReturnType<typeof useStudioEngine>;
 
 interface StudioCanvasProps {
   engine: StudioEngine;
   onOpenShortcuts: () => void;
+  onExport: () => void;
+  onConnectAI: () => void;
 }
 
 const CROP_HANDLES: CropHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -77,7 +79,7 @@ function drawCheckerboard(ctx: CanvasRenderingContext2D, w: number, h: number, s
   }
 }
 
-export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
+export function StudioCanvas({ engine, onOpenShortcuts, onExport, onConnectAI }: StudioCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const maskPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -92,8 +94,20 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
     | { kind: 'compare' }
     | { kind: 'crop-move'; lastWorldX: number; lastWorldY: number }
     | { kind: 'crop-handle'; handle: CropHandle; lastWorldX: number; lastWorldY: number }
-    | { kind: 'text'; layerId: string; startWorldX: number; startWorldY: number; origX: number; origY: number }
+    | {
+        kind: 'text';
+        layerId: string;
+        startWorldX: number;
+        startWorldY: number;
+        origX: number;
+        origY: number;
+        before: ReturnType<StudioEngine['getDocument']>;
+        moved: boolean;
+      }
+    | { kind: 'new-text'; x: number; y: number }
   >(null);
+  const userMovedViewRef = useRef(false);
+  const [size, setSize] = useState({ w: 0, h: 0 });
 
   const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState<{ layerId: string; value: string } | null>(null);
@@ -107,10 +121,12 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
     if (!el) return;
     const rect = el.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
+      const doc = engine.getDocument();
+      userMovedViewRef.current = false;
       engine.viewport.fitRect(
-        { x: 0, y: 0, width: engine.doc.width, height: engine.doc.height },
+        { x: 0, y: 0, width: doc.width, height: doc.height },
         { width: rect.width, height: rect.height },
-        { padding: 40 },
+        { padding: rect.width < 600 ? 16 : 56 },
       );
       engine.bump();
     }
@@ -125,6 +141,39 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
   useEffect(() => {
     if (engine.fitTrigger > 0) fitViewport();
   }, [engine.fitTrigger]);
+
+  // Follow container size changes (window resize, rotation, panel reflow)
+  const resizeRef = useRef(() => {});
+  resizeRef.current = () => {
+    const el = containerRef.current;
+    if (!el) return;
+    setSize({ w: el.clientWidth, h: el.clientHeight });
+    if (!userMovedViewRef.current) fitViewport();
+  };
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => resizeRef.current());
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Native listener: React's onWheel is passive, so preventDefault would be ignored.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      userMovedViewRef.current = true;
+      const rect = canvas.getBoundingClientRect();
+      engine.viewport.applyWheel(
+        { deltaX: e.deltaX, deltaY: e.deltaY, deltaMode: e.deltaMode, ctrlKey: e.ctrlKey, metaKey: e.metaKey },
+        { x: e.clientX - rect.left, y: e.clientY - rect.top },
+      );
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
+  }, [engine.viewport]);
 
   // Focus inline text editor when opened
   useEffect(() => {
@@ -221,12 +270,20 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
             !engine.peekOriginal &&
             (selectedTextId === layer.id || engine.selectedLayerId === layer.id) &&
             (engine.activeTool === 'select' || engine.activeTool === 'text');
+          // The context is already zoomed and the renderer zooms again, so cancel one.
+          ctx.scale(1 / vp.zoom, 1 / vp.zoom);
           renderEditableText(ctx, layer.textData, {
-            selected: isSelected,
+            selected: false,
             editing: false,
             viewport: { x: 0, y: 0, zoom: vp.zoom },
-            selectionColor: '#38bdf8',
           });
+          ctx.scale(vp.zoom, vp.zoom);
+          if (isSelected) {
+            const { x, y, width, height } = layer.textData;
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 1.5 / vp.zoom;
+            ctx.strokeRect(x, y, width, height);
+          }
           ctx.restore();
         }
       }
@@ -368,8 +425,8 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
         ctx.textBaseline = 'middle';
         ctx.fillText(label, bx + w / 2, by + pillH / 2);
       };
-      drawBadge('Before', 10 / vp.zoom, true);
-      drawBadge('After', bounds.width - 10 / vp.zoom, false);
+      drawBadge('원본', 10 / vp.zoom, true);
+      drawBadge('결과', bounds.width - 10 / vp.zoom, false);
       ctx.restore();
     }
 
@@ -424,6 +481,18 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
       ctx.restore();
     }
 
+    // Keep the applied crop visible after leaving the crop tool
+    if (engine.activeTool !== 'crop') {
+      const { rect: cr } = engine.cropState;
+      if (cr.x > 0 || cr.y > 0 || cr.width < bounds.width || cr.height < bounds.height) {
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.6)';
+        ctx.fillRect(0, 0, bounds.width, cr.y);
+        ctx.fillRect(0, cr.y + cr.height, bounds.width, bounds.height - (cr.y + cr.height));
+        ctx.fillRect(0, cr.y, cr.x, cr.height);
+        ctx.fillRect(cr.x + cr.width, cr.y, bounds.width - (cr.x + cr.width), cr.height);
+      }
+    }
+
     // Document border
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
     ctx.lineWidth = 1 / vp.zoom;
@@ -460,6 +529,7 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
     editingText,
     cursorWorld,
     dashOffset,
+    size,
   ]);
 
   const screenToWorld = (clientX: number, clientY: number) => {
@@ -483,18 +553,15 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
     const world = screenToWorld(e.clientX, e.clientY);
     e.currentTarget.setPointerCapture?.(e.pointerId);
 
-    // Before/After split slider drag
-    if (engine.compareMode && engine.hasAiLayer && !engine.peekOriginal) {
-      const splitX = engine.doc.width * engine.compareSplit;
-      const hitDist = 18 / engine.viewportState.zoom;
-      if (Math.abs(world.x - splitX) <= hitDist) {
-        dragRef.current = { kind: 'compare' };
-        return;
-      }
-    }
-
     if (engine.activeTool === 'pan' || e.button === 1) {
+      userMovedViewRef.current = true;
       dragRef.current = { kind: 'pan', lastX: e.clientX, lastY: e.clientY };
+      return;
+    }
+    // While comparing, dragging anywhere moves the divider (never paints hidden mask).
+    if (engine.compareMode && engine.hasAiLayer && !engine.peekOriginal) {
+      dragRef.current = { kind: 'compare' };
+      engine.setCompareSplit(Math.max(0.02, Math.min(0.98, world.x / Math.max(1, engine.doc.width))));
       return;
     }
     if (engine.activeTool === 'crop') {
@@ -534,6 +601,8 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
           engine.setPrimaryColor(layer.textData.fill);
           dragRef.current = {
             kind: 'text',
+            before: engine.getDocument(),
+            moved: false,
             layerId: layer.id,
             startWorldX: world.x,
             startWorldY: world.y,
@@ -543,7 +612,13 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
           return;
         }
       }
+      // Clicking away only commits an open editor; otherwise it creates new text.
+      const wasEditing = editingText !== null;
       setSelectedTextId(null);
+      engine.setSelectedLayerId(null);
+      if (engine.activeTool === 'text' && !wasEditing && e.button === 0) {
+        dragRef.current = { kind: 'new-text', x: world.x, y: world.y };
+      }
     }
   };
 
@@ -553,9 +628,8 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
     const drag = dragRef.current;
 
     if (!drag) {
-      if (engine.compareMode && engine.hasAiLayer && !engine.peekOriginal) {
-        const splitX = engine.doc.width * engine.compareSplit;
-        setHoverCursor(Math.abs(world.x - splitX) <= 18 / engine.viewportState.zoom ? 'ew-resize' : null);
+      if (engine.compareMode && engine.hasAiLayer && !engine.peekOriginal && engine.activeTool !== 'pan') {
+        setHoverCursor('ew-resize');
       } else if (engine.activeTool === 'crop') {
         const handle = hitTestCropHandle(world);
         if (handle) setHoverCursor(getHandleCursor(handle));
@@ -598,6 +672,8 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
       if (!layer) return;
       const nextX = drag.origX + (world.x - drag.startWorldX);
       const nextY = drag.origY + (world.y - drag.startWorldY);
+      if (!drag.moved && Math.hypot(nextX - drag.origX, nextY - drag.origY) * engine.viewportState.zoom < 3) return;
+      drag.moved = true;
       engine.updateTextSnapshot(layer.id, { ...layer.textData, x: nextX, y: nextY });
     }
   };
@@ -607,6 +683,15 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
     dragRef.current = null;
     if (drag?.kind === 'brush') {
       engine.endBrushStroke();
+    } else if (drag?.kind === 'text' && drag.moved) {
+      engine.recordDocumentChange('텍스트 이동', drag.before);
+    } else if (drag?.kind === 'new-text') {
+      // Open the editor on pointer up: opening on pointer down would blur it immediately.
+      const id = engine.addTextLayer({ x: drag.x, y: drag.y });
+      if (id) {
+        setSelectedTextId(id);
+        setEditingText({ layerId: id, value: '새 텍스트' });
+      }
     }
   };
 
@@ -632,21 +717,8 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
 
   const commitInlineText = () => {
     if (!editingText) return;
-    const layer = engine.doc.layers.find((l): l is TextLayer => l.id === editingText.layerId && l.kind === 'text');
-    if (layer && editingText.value !== layer.textData.text) {
-      engine.updateTextSnapshot(layer.id, { ...layer.textData, text: editingText.value });
-    }
+    engine.commitTextContent(editingText.layerId, editingText.value);
     setEditingText(null);
-  };
-
-  const handleWheel = (e: ReactWheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    engine.viewport.applyWheel(
-      { deltaX: e.deltaX, deltaY: e.deltaY, deltaMode: e.deltaMode, ctrlKey: e.ctrlKey, metaKey: e.metaKey },
-      { x: e.clientX - rect.left, y: e.clientY - rect.top },
-    );
   };
 
   const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
@@ -721,8 +793,9 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
           setHoverCursor(null);
         }}
         onDoubleClick={handleDoubleClick}
-        onWheel={handleWheel}
       />
+
+      <GuideBar engine={engine} onExport={onExport} onConnectAI={onConnectAI} />
 
       {editingText && editingLayer && (
         <textarea
@@ -756,6 +829,8 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
               setEditingText(null);
             } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
               e.preventDefault();
+              // Keep the window shortcut from also running the AI.
+              e.stopPropagation();
               commitInlineText();
             }
           }}
@@ -771,15 +846,15 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
       {engine.peekOriginal && <div className="peek-banner">원본 미리보기 중 (\)</div>}
 
       <div className="canvas-hud">
-        <button type="button" className="hud-btn" title="축소" onClick={() => engine.viewport.zoomBy(0.85, zoomCenter())}>
+        <button type="button" className="hud-btn" title="축소" onClick={() => { userMovedViewRef.current = true; engine.viewport.zoomBy(0.85, zoomCenter()); }}>
           −
         </button>
         <span className="hud-zoom">{Math.round(engine.viewportState.zoom * 100)}%</span>
-        <button type="button" className="hud-btn" title="확대" onClick={() => engine.viewport.zoomBy(1.18, zoomCenter())}>
+        <button type="button" className="hud-btn" title="확대" onClick={() => { userMovedViewRef.current = true; engine.viewport.zoomBy(1.18, zoomCenter()); }}>
           +
         </button>
         <button type="button" className="hud-btn" title="화면 맞춤 (0)" onClick={fitViewport}>
-          Fit
+          맞춤
         </button>
         <span className="hud-sep" />
         <span className="hud-dim">
@@ -791,7 +866,7 @@ export function StudioCanvas({ engine, onOpenShortcuts }: StudioCanvasProps) {
             <button
               type="button"
               className={`hud-btn ${engine.compareMode ? 'active' : ''}`}
-              title="Before / After 분할 비교"
+              title="원본과 결과 나란히 비교"
               onClick={() => engine.setCompareMode((v) => !v)}
             >
               비교
