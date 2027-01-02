@@ -14,7 +14,7 @@ describe('AI inpainting plugin registry & providers', () => {
 
   it('registers, switches, and unregisters plugins cleanly', () => {
     const registry = createDefaultPluginRegistry();
-    expect(registry.list().map((p) => p.id)).toEqual(['local-demo', 'openai-images', 'custom-http']);
+    expect(registry.list().map((p) => p.id)).toEqual(['local-demo', 'openai-images', 'sd-webui', 'custom-http']);
     expect(registry.getActiveId()).toBe('local-demo');
 
     registry.setActiveId('openai-images');

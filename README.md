@@ -14,7 +14,7 @@ Pure HTML5 Canvas 2D **AI Inpainting & Image Editing Studio** integrating 10 `Bl
 - **Inline Text Editing (IME-Safe)**: Double-click text layers to edit directly on canvas with Korean/CJK IME composition guards, font size, bold, alignment, and color picker integration.
 - **Pro Layer Stack**: Drag-and-drop reordering, double-click inline layer renaming, type badges (`AI` / `TXT` / `MASK` / `IMG`), visibility, lock, duplicate, opacity, and blend modes.
 - **Project File Save / Load (`.studio.json`)**: Save and atomically restore documents, layers, alpha masks, crop state, and AI settings (via Export modal or drag-and-drop onto canvas) with strict image source & schema validation.
-- **Showcase & Shortcuts Modals**: Built-in `10 Packages` catalog modal and `?` keyboard shortcut guide.
+- **Showcase & Shortcuts Modals**: Built-in package catalog modal and `?` keyboard shortcut guide.
 
 ## Screenshots
 
@@ -55,9 +55,10 @@ Pure HTML5 Canvas 2D **AI Inpainting & Image Editing Studio** integrating 10 `Bl
 ## External AI Provider Plugin Slot
 
 Built-in plugins:
-- **Local Demo Simulator** (offline pipeline testing, no API key required)
-- **OpenAI Images Edit** (`/v1/images/edits` with user-supplied API key)
-- **Custom HTTP Endpoint** (connect ComfyUI / A1111 / custom proxy via `multipart/form-data` or JSON base64)
+- **Demo mode** (offline pipeline testing, no API key required)
+- **OpenAI** (`gpt-image-2.6-flare` / `-sunburst`, your own API key, never stored)
+- **Local Stable Diffusion** (AUTOMATIC1111 or Forge started with `--api --cors-allow-origins=<this page's origin>`)
+- **Custom HTTP Endpoint** (your own server, `multipart/form-data` or JSON base64)
 
 ## AI Agent Tab
 

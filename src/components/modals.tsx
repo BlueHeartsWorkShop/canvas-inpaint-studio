@@ -1,6 +1,5 @@
 import { modal } from '@blueheartsworkshop/react-promise-modal';
 import { useRef, useState } from 'react';
-import type { InpaintProviderPlugin, InpaintProviderSettings } from '../ai/plugin';
 import { sanitizeProjectFilename } from '../studio/project-io';
 
 function downloadBlob(blob: Blob, filename: string): void {
@@ -10,107 +9,6 @@ function downloadBlob(blob: Blob, filename: string): void {
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-export async function openProviderSettingsModal(
-  plugin: InpaintProviderPlugin,
-  currentSettings: InpaintProviderSettings,
-): Promise<InpaintProviderSettings | null> {
-  try {
-    const result = await modal.open<InpaintProviderSettings>(({ resolve, dismiss }) => {
-      return (
-        <ProviderSettingsForm
-          plugin={plugin}
-          initialSettings={currentSettings}
-          onSave={(next) => resolve(next)}
-          onCancel={() => dismiss('close')}
-        />
-      );
-    });
-    return result ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function ProviderSettingsForm({
-  plugin,
-  initialSettings,
-  onSave,
-  onCancel,
-}: {
-  plugin: InpaintProviderPlugin;
-  initialSettings: InpaintProviderSettings;
-  onSave: (settings: InpaintProviderSettings) => void;
-  onCancel: () => void;
-}) {
-  const [values, setValues] = useState<InpaintProviderSettings>({ ...initialSettings });
-  const [error, setError] = useState<string | null>(null);
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const err = plugin.validateSettings(values);
-    if (err) {
-      setError(err);
-      return;
-    }
-    onSave(values);
-  };
-
-  return (
-    <form className="studio-modal" onSubmit={handleSubmit}>
-      <h2>{plugin.name} 설정</h2>
-      <p className="hint-text">{plugin.description}</p>
-      <div className="stack-sm">
-        {plugin.fields.map((field) => (
-          <label key={field.key} className="field">
-            <span>{field.label}</span>
-            {field.type === 'select' ? (
-              <select
-                value={String(values[field.key] ?? field.defaultValue ?? '')}
-                onChange={(e) => setValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
-              >
-                {field.options?.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                type={field.type}
-                value={String(values[field.key] ?? field.defaultValue ?? '')}
-                placeholder={field.placeholder}
-                required={field.required}
-                autoComplete={field.type === 'password' ? 'off' : undefined}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setValues((prev) => ({
-                    ...prev,
-                    [field.key]:
-                      field.type === 'number'
-                        ? v === ''
-                          ? undefined
-                          : e.target.valueAsNumber
-                        : v,
-                  }));
-                }}
-              />
-            )}
-          </label>
-        ))}
-      </div>
-      {error && <p className="status-error">{error}</p>}
-      <div className="modal-actions">
-        <button type="button" className="btn-secondary" onClick={onCancel}>
-          취소
-        </button>
-        <button type="submit" className="btn-primary">
-          저장
-        </button>
-      </div>
-    </form>
-  );
 }
 
 interface ExportModalHandlers {

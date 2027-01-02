@@ -153,6 +153,18 @@ const TOOL_DEFINITIONS: ToolDefinition<StudioToolId, unknown>[] = [
   { id: 'text', label: '텍스트', shortcut: 't' },
 ];
 
+/** Resizes a text box to its content so the whole text is clickable. */
+function fitTextBox(data: EditableTextSnapshot): EditableTextSnapshot {
+  const ctx = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
+  if (!ctx) return data;
+  ctx.font = `${data.fontStyle} ${data.fontSize}px ${data.fontFamily}`;
+  const lines = data.text.split('\n');
+  const pad = data.padding * 2;
+  const width = Math.max(40, Math.ceil(Math.max(...lines.map((line) => ctx.measureText(line).width))) + pad);
+  const height = Math.ceil(lines.length * data.fontSize * data.lineHeight) + pad;
+  return { ...data, width, height };
+}
+
 export function useStudioEngine() {
   const [version, setVersion] = useState(0);
   const bump = useCallback(() => setVersion((v) => v + 1), []);
@@ -281,7 +293,7 @@ export function useStudioEngine() {
     combineOp: 'replace',
   });
   const [maskVisible, setMaskVisible] = useState(true);
-  const [selectedLayerId, setSelectedLayerId] = useState<string | null>('text-title');
+  const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const [compareMode, setCompareMode] = useState(false);
   const [compareSplit, setCompareSplit] = useState(0.5);
   const [peekOriginal, setPeekOriginal] = useState(false);
@@ -353,6 +365,10 @@ export function useStudioEngine() {
     return map;
   });
 
+  // Read through a ref so a run started right after connecting sees the new settings.
+  const providerSettingsRef = useRef(providerSettingsMap);
+  providerSettingsRef.current = providerSettingsMap;
+
   useEffect(() => {
     if (typeof window === 'undefined') return;
     writeJsonStorage(window.localStorage, STORAGE_KEY, {
@@ -364,7 +380,7 @@ export function useStudioEngine() {
       maskFeatherPx,
     });
   }, [registry, agentRegistry, activeProviderId, providerSettingsMap, activeAgentId, agentSettingsMap, clipToMask, maskFeatherPx]);
-  const [prompt, setPrompt] = useState('glowing aurora sky over the mountains');
+  const [prompt, setPrompt] = useState('산 위로 빛나는 오로라 하늘');
   const [mode, setModeState] = useState<'inpaint' | 'outpaint'>('inpaint');
   const [outpaintPadding, setOutpaintPaddingState] = useState<OutpaintPaddingState>({
     top: 0,
@@ -391,12 +407,15 @@ export function useStudioEngine() {
     error: null,
   });
 
+  const [hasMask, setHasMask] = useState(false);
   const refreshContours = useCallback(() => {
     const binary = maskEngineRef.current.toBinaryMask(128);
     if (isEmptyBounds(binary.bounds)) {
       contourPathRef.current = null;
+      setHasMask(false);
       return;
     }
+    setHasMask(true);
     const contours = simplifyContours(traceContours(binary), 1.2);
     contourPathRef.current = contoursToPath2D(contours);
   }, []);
@@ -507,6 +526,8 @@ export function useStudioEngine() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      // A modal dialog owns the keyboard while it is open.
+      if (document.querySelector('dialog[open]')) return;
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
         runInpaintRef.current?.();
@@ -542,13 +563,18 @@ export function useStudioEngine() {
         viewport.zoomAt({ x: viewport.getState().x, y: viewport.getState().y }, 1);
         return;
       }
+      if (e.key === 'Escape') {
+        setCompareMode(false);
+        return;
+      }
       if (e.key === '\\') {
         setPeekOriginal(true);
         return;
       }
       if ((e.key === 'Delete' || e.key === 'Backspace') && !e.metaKey && !e.ctrlKey) {
         const id = selectedLayerIdRef.current;
-        if (!id) return;
+        const tool = core.toolset.getSnapshot().activeTool;
+        if (!id || (tool !== 'select' && tool !== 'text')) return;
         const layer = docStore.getSnapshot().layers.find((l) => l.id === id);
         if (layer && layer.kind === 'text' && !layer.locked) {
           e.preventDefault();
@@ -732,6 +758,8 @@ export function useStudioEngine() {
         contourPathRef.current = null;
         cropper.setImageSize({ width: w, height: h });
         cropper.reset();
+        setHasMask(false);
+        setMaskVisible(true);
         docStore.setSnapshot(nextDoc);
         imageCacheRef.current.clear();
         imageCacheRef.current.set(dataUrl, img);
@@ -892,7 +920,14 @@ export function useStudioEngine() {
     });
   }, [core, refreshContours, bump]);
 
-  const createTextLayer = useCallback((text = '새 텍스트', color = primaryColor, tx?: TransactionContext) => {
+  const createTextLayer = useCallback((
+    text = '새 텍스트',
+    color = primaryColor,
+    tx?: TransactionContext,
+    pos?: { x: number; y: number },
+  ) => {
+    const x = pos ? Math.round(pos.x) : 60;
+    const y = pos ? Math.round(pos.y) : 100;
     const id = `text-${Date.now()}-${++nextLayerNumber.current}`;
     const newLayer: TextLayer = {
       id,
@@ -902,15 +937,15 @@ export function useStudioEngine() {
       locked: false,
       opacity: 1,
       blendMode: 'source-over',
-      x: 60,
-      y: 100,
+      x,
+      y,
       rotation: 0,
       textData: {
         version: 1,
         id,
         text,
-        x: 60,
-        y: 100,
+        x,
+        y,
         width: 180,
         height: 44,
         fontSize: 28,
@@ -923,16 +958,56 @@ export function useStudioEngine() {
         rotation: 0,
       },
     };
+    newLayer.textData = fitTextBox(newLayer.textData);
     const res = commitDocumentChange('텍스트 추가', (d) => addLayer(d, newLayer), tx);
     setSelectedLayerId(id);
-    return res;
+    return { id, done: res };
   }, [primaryColor, commitDocumentChange]);
 
-  const addTextLayer = useCallback(() => {
-    if (agentAbortRef.current) return;
-    void createTextLayer();
+  const addTextLayer = useCallback((pos?: { x: number; y: number }) => {
+    if (agentAbortRef.current) return null;
+    const snapshot = docStore.getSnapshot();
+    const { id } = createTextLayer(
+      undefined,
+      undefined,
+      undefined,
+      pos ?? { x: snapshot.width / 2 - 70, y: snapshot.height / 2 - 22 },
+    );
     setTool('text');
-  }, [createTextLayer, setTool]);
+    return id;
+  }, [createTextLayer, docStore, setTool]);
+
+  const commitTextContent = useCallback(
+    (layerId: string, text: string) => {
+      if (agentAbortRef.current) return;
+      commitDocumentChange('텍스트 수정', (d) => {
+        const layer = d.layers.find((l): l is TextLayer => l.id === layerId && l.kind === 'text');
+        if (!layer || layer.locked || layer.textData.text === text) return d;
+        return updateLayer<TextLayer>(d, layerId, { textData: fitTextBox({ ...layer.textData, text }) });
+      });
+    },
+    [commitDocumentChange],
+  );
+
+  /** Records an already-applied live edit (e.g. a drag) as one undo step. */
+  const recordDocumentChange = useCallback(
+    (label: string, before: CanvasDocument) => {
+      const after = docStore.getSnapshot();
+      if (after === before || agentAbortRef.current) return;
+      void core.history.execute({
+        label,
+        execute: () => {
+          docStore.setSnapshot(after);
+          bump();
+        },
+        undo: () => {
+          docStore.setSnapshot(before);
+          bump();
+        },
+      });
+    },
+    [core, docStore, bump],
+  );
 
   const updateTextSnapshot = useCallback(
     (layerId: string, snapshot: EditableTextSnapshot) => {
@@ -960,7 +1035,7 @@ export function useStudioEngine() {
         const layer = d.layers.find((l): l is TextLayer => l.id === layerId && l.kind === 'text');
         if (!layer || layer.locked) return d;
         return updateLayer<TextLayer>(d, layerId, {
-          textData: { ...layer.textData, ...patch },
+          textData: fitTextBox({ ...layer.textData, ...patch }),
         });
       });
     },
@@ -1053,6 +1128,20 @@ export function useStudioEngine() {
     [registry],
   );
 
+  /** Applies settings from the connect dialog and switches to that provider. */
+  const connectProvider = useCallback(
+    (providerId: string, settings: InpaintProviderSettings) => {
+      providerSettingsRef.current = {
+        ...providerSettingsRef.current,
+        [providerId]: { ...providerSettingsRef.current[providerId], ...settings },
+      };
+      setProviderSettingsMap(providerSettingsRef.current);
+      selectProvider(providerId);
+      setStatus({ busy: false, message: '준비됨', error: null });
+    },
+    [selectProvider],
+  );
+
   const cancelInpaint = useCallback(() => {
     activeAbortRef.current?.abort();
   }, []);
@@ -1068,7 +1157,7 @@ export function useStudioEngine() {
     const plugin = registry.getActive();
     if (!plugin) return fail('선택된 AI 프로바이더가 없습니다.');
 
-    const settings = providerSettingsMap[plugin.id] ?? {};
+    const settings = providerSettingsRef.current[plugin.id] ?? {};
     const validationError = plugin.validateSettings(settings);
     if (validationError) return fail(validationError);
 
@@ -1085,14 +1174,15 @@ export function useStudioEngine() {
       const currentDoc = docStore.getSnapshot();
       const compLayers = buildCompositorLayers(currentDoc, false);
       const cropState = cropper.getState();
+      // Crop is non-destructive: inpaint always works on the full document.
       const cropTransform: CompositorCropTransform | undefined =
-        cropState.rotation !== 0 ||
+        requestMode === 'outpaint' && (cropState.rotation !== 0 ||
         cropState.flipX ||
         cropState.flipY ||
         cropState.rect.x !== 0 ||
         cropState.rect.y !== 0 ||
         cropState.rect.width !== currentDoc.width ||
-        cropState.rect.height !== currentDoc.height
+        cropState.rect.height !== currentDoc.height)
           ? cropState
           : undefined;
 
@@ -1193,7 +1283,22 @@ export function useStudioEngine() {
 
       await commitDocumentChange('AI 인페인팅 적용', (d) => addLayer(d, newLayer), tx);
       setSelectedLayerId(newLayer.id);
-      const message = response.revisedPrompt ? `완료: ${response.revisedPrompt}` : 'AI 인페인팅 완료';
+      // Get the mask out of the way so the result is visible.
+      setMaskVisible(false);
+      if (!tx && requestMode === 'inpaint') {
+        const { bounds } = maskEngineRef.current.toBinaryMask(128);
+        if (!isEmptyBounds(bounds)) {
+          const center = (bounds.minX + bounds.maxX) / 2 / currentDoc.width;
+          setCompareSplit(Math.max(0.1, Math.min(0.9, center)));
+          setCompareMode(true);
+        }
+      }
+      const message =
+        plugin.id === 'local-demo'
+          ? '완료! 가운데 선을 움직여 전후를 비교해 보세요.'
+          : response.revisedPrompt
+            ? `완료: ${response.revisedPrompt}`
+            : 'AI 인페인팅 완료';
       setStatus({ busy: false, message, error: null });
       return { ok: true, layerId: newLayer.id, revisedPrompt: response.revisedPrompt, message };
     } catch (err) {
@@ -1207,7 +1312,7 @@ export function useStudioEngine() {
       overrides.signal?.removeEventListener('abort', abort);
       activeAbortRef.current = null;
     }
-  }, [registry, providerSettingsMap, docStore, buildCompositorLayers, cropper, prompt, commitDocumentChange]);
+  }, [registry, docStore, buildCompositorLayers, cropper, prompt, commitDocumentChange]);
 
   const createStudioAgentHost = (signal?: AbortSignal): CanvasAgentHost => {
     let transaction: TransactionContext | undefined;
@@ -1344,7 +1449,7 @@ export function useStudioEngine() {
       async editTextOrCrop({ action, text, layerId, color, degrees }) {
         const tx = requireTransaction();
         if (action === 'add-text') {
-          await createTextLayer(text, color, tx);
+          await createTextLayer(text, color, tx).done;
         } else if (action === 'update-text') {
           const layer = docStore.getSnapshot().layers.find((candidate) =>
             candidate.kind === 'text' && (layerId ? candidate.id === layerId : !candidate.locked),
@@ -1681,6 +1786,25 @@ export function useStudioEngine() {
   );
 
   const hasAiLayer = doc.layers.some((l) => l.id.startsWith('ai-') && l.visible);
+
+  // Undoing or hiding the AI result brings the mask back.
+  const hadAiLayerRef = useRef(false);
+  useEffect(() => {
+    if (hadAiLayerRef.current && !hasAiLayer) {
+      setCompareMode(false);
+      setMaskVisible(true);
+    }
+    hadAiLayerRef.current = hasAiLayer;
+  }, [hasAiLayer]);
+
+  // Picking another tool leaves compare mode. Panning (incl. Space) keeps it.
+  const lastEditToolRef = useRef(activeTool);
+  useEffect(() => {
+    if (activeTool === 'pan' || activeTool === lastEditToolRef.current) return;
+    lastEditToolRef.current = activeTool;
+    setCompareMode(false);
+    if (activeTool === 'brush' || activeTool === 'eraser' || activeTool === 'magic-wand') setMaskVisible(true);
+  }, [activeTool]);
   runInpaintRef.current = () => {
     void runInpaint();
   };
@@ -1704,6 +1828,7 @@ export function useStudioEngine() {
     selectProvider,
     providerSettingsMap,
     updateProviderSettings,
+    connectProvider,
     primaryColor,
     setPrimaryColor,
     brushSettings,
@@ -1757,6 +1882,10 @@ export function useStudioEngine() {
     moveBrushStroke,
     endBrushStroke,
     addTextLayer,
+    commitTextContent,
+    recordDocumentChange,
+    getDocument: () => docStore.getSnapshot(),
+    hasMask,
     updateTextSnapshot,
     updateTextStyle,
     toggleLayerVisibility,

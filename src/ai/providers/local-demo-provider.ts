@@ -30,16 +30,9 @@ function hashHue(text: string): number {
  */
 export const localDemoProvider: InpaintProviderPlugin = {
   id: 'local-demo',
-  name: 'Local Demo Simulator',
-  description: 'API 키 없이 마스크 영역에 그라디언트 인페인팅 결과를 합성해 파이프라인을 즉시 테스트합니다.',
-  fields: [
-    {
-      key: 'latencyMs',
-      label: '시뮬레이션 지연 (ms)',
-      type: 'number',
-      defaultValue: 350,
-    },
-  ],
+  name: '데모 모드 (API 키 불필요)',
+  description: '실제 AI 대신 그라데이션으로 결과를 흉내 냅니다.',
+  fields: [],
   validateSettings() {
     return null;
   },

@@ -1,13 +1,14 @@
+import { errorFromResponse, fetchOrExplain } from '../errors';
 import { base64ToBlob, blobToDataURL, type InpaintProviderPlugin } from '../plugin';
 
 export const customHttpProvider: InpaintProviderPlugin = {
   id: 'custom-http',
-  name: 'Custom HTTP Endpoint',
-  description: '로컬(ComfyUI/A1111/자체 프록시) 또는 외부 AI HTTP 엔드포인트에 연결합니다.',
+  name: '직접 만든 서버',
+  description: '이 앱의 요청 형식(image, mask, prompt)을 받는 HTTP 서버에 연결합니다.',
   fields: [
     {
       key: 'endpoint',
-      label: 'Endpoint URL',
+      label: '서버 주소',
       type: 'url',
       placeholder: 'https://your-server.example.com/api/inpaint',
       required: true,
@@ -31,7 +32,7 @@ export const customHttpProvider: InpaintProviderPlugin = {
   ],
   validateSettings(settings) {
     const endpoint = String(settings.endpoint ?? '').trim();
-    if (!endpoint) return 'Endpoint URL을 입력하세요.';
+    if (!endpoint) return '서버 주소를 입력하세요.';
     try {
       const parsed = new URL(endpoint);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -80,17 +81,14 @@ export const customHttpProvider: InpaintProviderPlugin = {
       body = form;
     }
 
-    const res = await fetch(endpoint, {
+    const res = await fetchOrExplain(endpoint, {
       method: 'POST',
       headers,
       body,
       signal: request.signal,
     });
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => res.statusText);
-      throw new Error(`Endpoint 오류 (${res.status}): ${errText}`);
-    }
+    if (!res.ok) throw await errorFromResponse(res, '서버');
 
     const contentType = res.headers.get('content-type') ?? '';
     if (contentType.startsWith('image/')) {

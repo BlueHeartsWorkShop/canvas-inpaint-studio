@@ -29,6 +29,7 @@ body,
   display: grid;
   grid-template-rows: 52px 1fr;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 
@@ -77,7 +78,7 @@ body,
 
 .studio-workspace {
   display: grid;
-  grid-template-columns: 60px 1fr 310px;
+  grid-template-columns: 72px minmax(0, 1fr) 310px;
   min-height: 0;
   overflow: hidden;
 }
@@ -105,8 +106,9 @@ body,
 }
 
 .tool-btn {
-  width: 44px;
-  height: 44px;
+  width: 60px;
+  min-height: 46px;
+  padding: 4px 0;
   border-radius: 10px;
   border: 1px solid transparent;
   background: transparent;
@@ -135,9 +137,9 @@ body,
   line-height: 1;
 }
 
-.tool-key {
-  font-size: 9px;
-  opacity: 0.7;
+.tool-name {
+  font-size: 10px;
+  white-space: nowrap;
 }
 
 .studio-canvas-wrap {
@@ -857,4 +859,258 @@ input[type='range'] {
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+/* --- AI connection --- */
+.ai-connection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.ai-connection-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ai-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.ai-dot.ready {
+  background: #34d399;
+}
+
+.ai-dot.missing {
+  background: var(--danger);
+}
+
+.ai-choices {
+  display: grid;
+  gap: 6px;
+}
+
+.ai-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: #0f172a;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.ai-choice span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ai-choice[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.command-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.command-row code {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #0f172a;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.studio-modal a {
+  color: var(--accent);
+}
+
+/* --- Canvas column, tool options, guide --- */
+.studio-center {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.studio-center .studio-canvas-wrap {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Fixed height so switching tools never resizes the canvas. */
+.tool-options {
+  flex: 0 0 48px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  overflow-x: auto;
+  white-space: nowrap;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.tool-options > * {
+  flex: none;
+}
+
+.opt-slider {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.opt-slider input {
+  width: 90px;
+}
+
+.opt-slider output {
+  min-width: 34px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.opt-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+}
+
+.opt-hint {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.guide-bar {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100% - 20px);
+  padding: 5px 8px 5px 14px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  font-size: 13px;
+}
+
+.guide-bar button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.guide-bar .status-error {
+  font-size: 12px;
+}
+
+.canvas-hud {
+  white-space: nowrap;
+  max-width: calc(100% - 28px);
+  overflow-x: auto;
+}
+
+.file-btn {
+  display: inline-flex;
+  align-items: center;
+}
+
+.header-actions button,
+.header-actions .file-btn {
+  white-space: nowrap;
+}
+
+.advanced summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.advanced[open] summary {
+  margin-bottom: 8px;
+}
+
+.studio-modal {
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+
+.stack-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
+}
+
+@media (max-width: 860px) {
+  .hide-narrow,
+  .brand h1,
+  .canvas-hud .hud-sep:has(+ .hud-dim),
+  .canvas-hud .hud-dim {
+    display: none;
+  }
+
+  .studio-header {
+    padding: 0 10px;
+  }
+
+  .studio-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto minmax(0, 38dvh);
+  }
+
+  .studio-center {
+    grid-row: 1;
+  }
+
+  .toolbar {
+    grid-row: 2;
+    flex-direction: row;
+    padding: 4px;
+    border-right: 0;
+    border-top: 1px solid var(--border);
+    overflow-x: auto;
+  }
+
+  .toolbar-group {
+    flex-direction: row;
+    gap: 2px;
+    margin: 0 auto;
+  }
+
+  .tool-btn {
+    width: 50px;
+  }
+
+  .inspector {
+    grid-row: 3;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .guide-bar {
+    width: calc(100% - 16px);
+    justify-content: space-between;
+    border-radius: 10px;
+  }
 }
